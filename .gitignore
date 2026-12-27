@@ -1,0 +1,20 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts
+build/
+dist/
+*.spec
+*.zip
+
+# Personal user files (NEVER commit your own voiceprint or local config!)
+voice_profile.npz
+config.json
+*.log
+
+# Large ONNX model (auto-downloaded on first launch or bundled in Releases)
+models/*.onnx
+models/*.part
