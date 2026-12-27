@@ -1,0 +1,13 @@
+@echo off
+cd /d "%~dp0"
+set PYI=pyinstaller
+if exist ".venv\Scripts\pyinstaller.exe" set PYI=.venv\Scripts\pyinstaller.exe
+echo Building portable VoiceLock.exe...
+"%PYI%" --noconfirm --clean --onedir --windowed ^
+  --name VoiceLock ^
+  --collect-all customtkinter ^
+  --collect-all sherpa_onnx ^
+  --collect-all sounddevice ^
+  app.py
+echo Done! Output in dist\VoiceLock\
+pause
