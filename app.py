@@ -1,13 +1,16 @@
 """
-VoiceLock v1.2.0 - Local AI Voice Filter for Discord & Streaming (EN / SK / DE / PL)
+VoiceLock v1.3.0 - Local AI Voice Filter for Discord & Streaming (EN / SK / DE / PL)
 Features:
-  - Plus (ResNet34) & Pro (ResNet293) Speaker Lock
+  - Custom VoiceLock Crosshair-Mic App Icon (Window, Taskbar, System Tray, EXE)
+  - Plus (ResNet34) & Pro (ResNet293) Speaker Lock + Quiet-Speech Hysteresis & Auto-Boost
   - Toggleable 48kHz DeepFilterNet AI Noise & Keyboard Isolation
-  - Live "Hear Yourself" Headphone Monitor Toggle (Discord-style Mic Test)
-  - Windows Auto-Start & System Tray Integration
+  - Live "Hear Yourself" Monitor Toggle with Active Echo Warning Banner
+  - 1-Click VB-Cable Auto-Installer (preserves real Windows default headphones & mic)
+  - Single-Instance Lock + Windows Auto-Start & System Tray Integration
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import queue
 import sys
@@ -24,6 +27,7 @@ from PIL import Image, ImageDraw
 from audio_processor import (
     AudioDeviceInfo,
     RealTimeVoiceFilter,
+    is_vbcable_installed,
     list_audio_devices,
     record_calibration_audio,
 )
@@ -36,13 +40,45 @@ from speaker_engine import (
     ensure_model_downloaded,
 )
 from translations import SUPPORTED_LANGUAGES, TRANSLATIONS
+from vbcable_installer import install_vbcable
 
 
 SUPPORT_URL = "https://paypal.me/voicelock/0.99EUR"
 GITHUB_URL = "https://github.com/firefoxxx-cyber/VoiceLock"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
+APP_USER_MODEL_ID = "VoiceLock.Desktop.App.1.3"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_NAME = "VoiceLock"
+SINGLE_INSTANCE_MUTEX = "Local\\VoiceLock_SingleInstance_Mutex"
+SHOW_WINDOW_EVENT = "Local\\VoiceLock_ShowWindow_Event"
+_ERROR_ALREADY_EXISTS = 183
+_WAIT_OBJECT_0 = 0
+_EVENT_MODIFY_STATE = 0x0002
+
+
+def set_windows_app_id() -> None:
+    """Ensure Windows Taskbar displays VoiceLock's custom icon instead of generic pythonw icon."""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
+def acquire_single_instance_lock() -> tuple[object | None, object | None]:
+    """Ensure max 1 VoiceLock window runs at a time; second launch brings existing window to front."""
+    kernel32 = ctypes.windll.kernel32
+    mutex = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX)
+    last_err = kernel32.GetLastError()
+    if not mutex or last_err == _ERROR_ALREADY_EXISTS:
+        if mutex:
+            kernel32.CloseHandle(mutex)
+        existing_evt = kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, SHOW_WINDOW_EVENT)
+        if existing_evt:
+            kernel32.SetEvent(existing_evt)
+            kernel32.CloseHandle(existing_evt)
+        return None, None
+    show_evt = kernel32.CreateEventW(None, False, False, SHOW_WINDOW_EVENT)
+    return mutex, show_evt
 
 
 def get_app_dir() -> Path:
@@ -51,25 +87,29 @@ def get_app_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def _resolve_bundled_or_local(filename: str) -> Path:
+def _resolve_bundled_or_local(rel_folder: str, filename: str) -> Path:
     app_dir = get_app_dir()
-    local = app_dir / "models" / filename
+    local = app_dir / rel_folder / filename
     if local.exists():
         return local
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        bundled = Path(meipass) / "models" / filename
+        bundled = Path(meipass) / rel_folder / filename
         if bundled.exists():
             return bundled
     return local
 
 
 def get_model_path(tier: str = "plus") -> Path:
-    return _resolve_bundled_or_local(MODEL_TIERS[tier]["filename"])
+    return _resolve_bundled_or_local("models", MODEL_TIERS[tier]["filename"])
 
 
 def get_denoiser_path() -> Path:
-    return _resolve_bundled_or_local(DENOISER_INFO["filename"])
+    return _resolve_bundled_or_local("models", DENOISER_INFO["filename"])
+
+
+def get_asset_path(filename: str) -> Path:
+    return _resolve_bundled_or_local("assets", filename)
 
 
 def get_profile_path(tier: str = "plus") -> Path:
@@ -110,17 +150,24 @@ def set_autostart_enabled(enabled: bool) -> bool:
 
 
 def create_tray_icon_image(active: bool = False) -> Image.Image:
-    """Draw a crisp 64x64 microphone icon (green badge when active, slate when stopped)."""
+    """Load custom VoiceLock crosshair-microphone logo (with green live indicator dot when active)."""
+    png_path = get_asset_path("voicelock.png")
+    if png_path.exists():
+        try:
+            base = Image.open(png_path).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+            if active:
+                d = ImageDraw.Draw(base)
+                d.ellipse((44, 44, 62, 62), fill=(22, 163, 74, 255), outline=(24, 24, 27, 255), width=2)
+            return base
+        except Exception:
+            pass
+
+    # Fallback programmatic icon if asset file missing
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    bg = (22, 163, 74, 255) if active else (55, 65, 81, 255)
-    d.rounded_rectangle((4, 4, 60, 60), radius=14, fill=bg)
-    # Mic capsule
-    d.rounded_rectangle((24, 13, 40, 36), radius=8, fill=(255, 255, 255, 255))
-    # Mic U-stand & stem
-    d.arc((18, 20, 46, 45), start=0, end=180, fill=(255, 255, 255, 255), width=4)
-    d.line((32, 45, 32, 52), fill=(255, 255, 255, 255), width=4)
-    d.line((23, 52, 41, 52), fill=(255, 255, 255, 255), width=4)
+    bg = (22, 163, 74, 255) if active else (39, 39, 42, 255)
+    d.ellipse((4, 4, 60, 60), fill=bg, outline=(212, 212, 216, 255), width=3)
+    d.rounded_rectangle((25, 16, 39, 38), radius=7, fill=(228, 228, 231, 255))
     return img
 
 
@@ -129,14 +176,15 @@ CONFIG_PATH = APP_DIR / "config.json"
 
 
 class VoiceLockApp(ctk.CTk):
-    def __init__(self, start_minimized: bool = False):
+    def __init__(self, start_minimized: bool = False, show_event=None):
+        set_windows_app_id()
         super().__init__()
+        self._show_event = show_event
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
         self.config_data = self._load_config()
-        # Default language on fresh install is strictly English ("en")
         self.lang: str = self.config_data.get("language", "en")
         if self.lang not in SUPPORTED_LANGUAGES:
             self.lang = "en"
@@ -147,8 +195,11 @@ class VoiceLockApp(ctk.CTk):
 
         self.close_to_tray: bool = bool(self.config_data.get("close_to_tray", True))
 
-        self.geometry("840x880")
-        self.minsize(760, 760)
+        self.geometry("860x900")
+        self.minsize(770, 770)
+        self._apply_window_icon()
+        # CustomTkinter schedules its own default blue icon 200ms after init — override it cleanly!
+        self.after(260, self._apply_window_icon)
 
         self.speaker_engine = SpeakerEngine(
             get_model_path(self.model_tier),
@@ -176,7 +227,11 @@ class VoiceLockApp(ctk.CTk):
         self._download_error: str = ""
         self._download_done: bool = False
 
-        # Thread-safe command queue from pystray background thread -> Tkinter main thread
+        self._installing_vbcable = False
+        self._vbcable_frac: float = 0.0
+        self._vbcable_error: str = ""
+        self._vbcable_done: bool = False
+
         self._tray_cmds: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._tray_icon: pystray.Icon | None = None
         self._tray_last_running_state: bool | None = None
@@ -185,6 +240,7 @@ class VoiceLockApp(ctk.CTk):
         self._populate_devices()
         self._apply_saved_config()
         self._apply_language()
+        self._update_vbcable_banner()
         self._start_tray_icon()
 
         if not self.speaker_engine.is_ready:
@@ -197,6 +253,15 @@ class VoiceLockApp(ctk.CTk):
 
         if start_minimized:
             self.after(120, self._handle_minimized_startup)
+
+    def _apply_window_icon(self) -> None:
+        ico = get_asset_path("voicelock.ico")
+        if ico.exists():
+            try:
+                self.iconbitmap(default=str(ico))
+                self.iconbitmap(str(ico))
+            except Exception:
+                pass
 
     def tr(self, key: str, **kwargs) -> str:
         text = TRANSLATIONS[self.lang].get(key, TRANSLATIONS["en"].get(key, key))
@@ -215,6 +280,7 @@ class VoiceLockApp(ctk.CTk):
             "language": self.lang,
             "model_tier": self.model_tier,
             "denoise_enabled": bool(self.denoise_switch.get()),
+            "quiet_boost_enabled": bool(self.quiet_boost_switch.get()),
             "close_to_tray": bool(self.close_tray_switch.get()),
             "input_device_name": self.in_var.get(),
             "output_device_name": self.out_var.get(),
@@ -238,18 +304,30 @@ class VoiceLockApp(ctk.CTk):
         container.grid(row=0, column=0, sticky="nsew", padx=16, pady=12)
         container.grid_columnconfigure(0, weight=1)
 
-        # Header row: Title | EN/SK/DE/PL | Tray | Support €0.99 | Profile badge
+        # Header row: Logo + Title | EN/SK/DE/PL | Tray | Support €0.99 | Profile badge
         header = ctk.CTkFrame(container, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         header.grid_columnconfigure(0, weight=1)
 
+        left_hdr = ctk.CTkFrame(header, fg_color="transparent")
+        left_hdr.grid(row=0, column=0, sticky="w")
+
+        png_path = get_asset_path("voicelock.png")
+        if png_path.exists():
+            try:
+                pil_logo = Image.open(png_path).convert("RGBA")
+                self._hdr_logo_img = ctk.CTkImage(light_image=pil_logo, dark_image=pil_logo, size=(30, 30))
+                ctk.CTkLabel(left_hdr, text="", image=self._hdr_logo_img).pack(side="left", padx=(0, 8))
+            except Exception:
+                pass
+
         self.title_lbl = ctk.CTkLabel(
-            header,
+            left_hdr,
             text="",
             font=ctk.CTkFont(size=19, weight="bold"),
             anchor="w",
         )
-        self.title_lbl.grid(row=0, column=0, sticky="w")
+        self.title_lbl.pack(side="left")
 
         right_hdr = ctk.CTkFrame(header, fg_color="transparent")
         right_hdr.grid(row=0, column=1, sticky="e")
@@ -340,7 +418,7 @@ class VoiceLockApp(ctk.CTk):
         )
         self.latency_label.grid(row=5, column=0, columnspan=2, sticky="e", padx=14, pady=(0, 8))
 
-        # Main Controls Card (Start/Stop + Hear Yourself + DeepFilterNet ON/OFF + Bypass + Mute)
+        # Main Controls Card
         ctrl_card = ctk.CTkFrame(container, corner_radius=12)
         ctrl_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
         ctrl_card.grid_columnconfigure((0, 1, 2), weight=1)
@@ -359,7 +437,7 @@ class VoiceLockApp(ctk.CTk):
         self.monitor_switch = ctk.CTkSwitch(
             ctrl_card,
             text="",
-            progress_color="#0ea5e9",
+            progress_color="#f59e0b",
             font=ctk.CTkFont(weight="bold"),
             command=self._on_monitor_change,
         )
@@ -378,8 +456,17 @@ class VoiceLockApp(ctk.CTk):
         sub_ctrl = ctk.CTkFrame(ctrl_card, fg_color="transparent")
         sub_ctrl.grid(row=1, column=0, columnspan=3, sticky="ew", padx=12, pady=(0, 10))
 
+        self.quiet_boost_switch = ctk.CTkSwitch(
+            sub_ctrl,
+            text="",
+            progress_color="#10b981",
+            command=self._on_quiet_boost_change,
+        )
+        self.quiet_boost_switch.select()
+        self.quiet_boost_switch.pack(side="left", padx=(4, 24))
+
         self.bypass_switch = ctk.CTkSwitch(sub_ctrl, text="", command=self._on_bypass_change)
-        self.bypass_switch.pack(side="left", padx=(4, 24))
+        self.bypass_switch.pack(side="left", padx=(0, 24))
 
         self.mute_switch = ctk.CTkSwitch(
             sub_ctrl,
@@ -387,7 +474,30 @@ class VoiceLockApp(ctk.CTk):
             progress_color="#dc2626",
             command=self._on_mute_change,
         )
-        self.mute_switch.pack(side="left", padx=4)
+        self.mute_switch.pack(side="left")
+
+        # Prominent Warning Banner when "Hear Yourself (Test)" is ON!
+        self.monitor_warn_frame = ctk.CTkFrame(ctrl_card, fg_color="#78350f", corner_radius=8)
+        self.monitor_warn_frame.grid_columnconfigure(0, weight=1)
+        self.monitor_warn_lbl = ctk.CTkLabel(
+            self.monitor_warn_frame,
+            text="",
+            text_color="#fde68a",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.monitor_warn_lbl.grid(row=0, column=0, sticky="ew", padx=12, pady=6)
+        self.monitor_off_btn = ctk.CTkButton(
+            self.monitor_warn_frame,
+            text="",
+            width=90,
+            height=26,
+            fg_color="#d97706",
+            hover_color="#b45309",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._turn_off_monitor,
+        )
+        self.monitor_off_btn.grid(row=0, column=1, padx=(6, 10), pady=6)
 
         # AI Model Tier Selector (Plus = ResNet34 | Pro = ResNet293)
         tier_card = ctk.CTkFrame(container, corner_radius=12)
@@ -426,7 +536,7 @@ class VoiceLockApp(ctk.CTk):
         self.sec_cal_lbl.grid(row=0, column=0, sticky="w", padx=14, pady=(10, 4))
 
         self.cal_hint = ctk.CTkLabel(
-            cal_card, text="", justify="left", anchor="w", text_color="#d1d5db", wraplength=740
+            cal_card, text="", justify="left", anchor="w", text_color="#d1d5db", wraplength=760
         )
         self.cal_hint.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
 
@@ -463,50 +573,72 @@ class VoiceLockApp(ctk.CTk):
         )
         self.cal_clear_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
 
-        # 2. Audio Devices Card
-        dev_card = ctk.CTkFrame(container, corner_radius=12)
-        dev_card.grid(row=5, column=0, sticky="ew", pady=(0, 10))
-        dev_card.grid_columnconfigure(1, weight=1)
+        # 2. Audio Devices Card (+ 1-Click VB-Cable Auto-Installer Banner)
+        self.dev_card = ctk.CTkFrame(container, corner_radius=12)
+        self.dev_card.grid(row=5, column=0, sticky="ew", pady=(0, 10))
+        self.dev_card.grid_columnconfigure(1, weight=1)
 
         self.sec_dev_lbl = ctk.CTkLabel(
-            dev_card, text="", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
+            self.dev_card, text="", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
         )
         self.sec_dev_lbl.grid(row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(10, 6))
 
-        self.lbl_in_widget = ctk.CTkLabel(dev_card, text="", anchor="w")
-        self.lbl_in_widget.grid(row=1, column=0, sticky="w", padx=(14, 8), pady=3)
+        # 1-Click VB-Cable Install Banner (only shown when CABLE Input is missing!)
+        self.vbcable_frame = ctk.CTkFrame(self.dev_card, fg_color="#1e3a8a", corner_radius=8)
+        self.vbcable_frame.grid_columnconfigure(0, weight=1)
+        self.vbcable_lbl = ctk.CTkLabel(
+            self.vbcable_frame,
+            text="",
+            text_color="#bfdbfe",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.vbcable_lbl.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
+        self.vbcable_btn = ctk.CTkButton(
+            self.vbcable_frame,
+            text="",
+            height=30,
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._start_vbcable_install,
+        )
+        self.vbcable_btn.grid(row=0, column=1, padx=(6, 10), pady=8)
+
+        self.lbl_in_widget = ctk.CTkLabel(self.dev_card, text="", anchor="w")
+        self.lbl_in_widget.grid(row=2, column=0, sticky="w", padx=(14, 8), pady=3)
         self.in_var = ctk.StringVar(value="")
         self.in_menu = ctk.CTkOptionMenu(
-            dev_card, variable=self.in_var, values=[""], command=lambda _: self._save_config()
+            self.dev_card, variable=self.in_var, values=[""], command=lambda _: self._save_config()
         )
-        self.in_menu.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=3)
+        self.in_menu.grid(row=2, column=1, sticky="ew", padx=(0, 14), pady=3)
 
-        self.lbl_out_widget = ctk.CTkLabel(dev_card, text="", anchor="w")
-        self.lbl_out_widget.grid(row=2, column=0, sticky="w", padx=(14, 8), pady=3)
+        self.lbl_out_widget = ctk.CTkLabel(self.dev_card, text="", anchor="w")
+        self.lbl_out_widget.grid(row=3, column=0, sticky="w", padx=(14, 8), pady=3)
         self.out_var = ctk.StringVar(value="")
         self.out_menu = ctk.CTkOptionMenu(
-            dev_card, variable=self.out_var, values=[""], command=lambda _: self._save_config()
+            self.dev_card, variable=self.out_var, values=[""], command=lambda _: self._save_config()
         )
-        self.out_menu.grid(row=2, column=1, sticky="ew", padx=(0, 14), pady=3)
+        self.out_menu.grid(row=3, column=1, sticky="ew", padx=(0, 14), pady=3)
 
-        self.lbl_mon_widget = ctk.CTkLabel(dev_card, text="", anchor="w")
-        self.lbl_mon_widget.grid(row=3, column=0, sticky="w", padx=(14, 8), pady=3)
+        self.lbl_mon_widget = ctk.CTkLabel(self.dev_card, text="", anchor="w")
+        self.lbl_mon_widget.grid(row=4, column=0, sticky="w", padx=(14, 8), pady=3)
         self.mon_var = ctk.StringVar(value="")
         self.mon_menu = ctk.CTkOptionMenu(
-            dev_card, variable=self.mon_var, values=[""], command=lambda _: self._on_monitor_device_change()
+            self.dev_card, variable=self.mon_var, values=[""], command=lambda _: self._on_monitor_device_change()
         )
-        self.mon_menu.grid(row=3, column=1, sticky="ew", padx=(0, 14), pady=3)
+        self.mon_menu.grid(row=4, column=1, sticky="ew", padx=(0, 14), pady=3)
 
         self.dev_hint_lbl = ctk.CTkLabel(
-            dev_card,
+            self.dev_card,
             text="",
             justify="left",
             anchor="w",
             font=ctk.CTkFont(size=11),
             text_color="#9ca3af",
-            wraplength=740,
+            wraplength=760,
         )
-        self.dev_hint_lbl.grid(row=4, column=0, columnspan=2, sticky="ew", padx=14, pady=(6, 10))
+        self.dev_hint_lbl.grid(row=5, column=0, columnspan=2, sticky="ew", padx=14, pady=(6, 10))
 
         # 3. Fine-Tuning Card
         tune_card = ctk.CTkFrame(container, corner_radius=12)
@@ -519,13 +651,13 @@ class VoiceLockApp(ctk.CTk):
         self.sec_tune_lbl.grid(row=0, column=0, columnspan=3, sticky="w", padx=14, pady=(10, 6))
 
         self.db_lbl, self.db_slider, self.db_val_lbl = self._add_slider(
-            tune_card, 1, -60.0, -10.0, -42.0, lambda v: f"{v:.0f} dB", self._on_slider_change
+            tune_card, 1, -60.0, -10.0, -44.0, lambda v: f"{v:.0f} dB", self._on_slider_change
         )
         self.match_lbl, self.match_slider, self.match_val_lbl = self._add_slider(
-            tune_card, 2, 0.15, 0.80, 0.38, lambda v: f"{int(round(v * 100))} %", self._on_slider_change
+            tune_card, 2, 0.15, 0.80, 0.36, lambda v: f"{int(round(v * 100))} %", self._on_slider_change
         )
         self.hold_lbl, self.hold_slider, self.hold_val_lbl = self._add_slider(
-            tune_card, 3, 150.0, 1000.0, 550.0, lambda v: f"{int(round(v))} ms", self._on_slider_change
+            tune_card, 3, 150.0, 1000.0, 650.0, lambda v: f"{int(round(v))} ms", self._on_slider_change
         )
         self.look_lbl, self.lookahead_slider, self.lookahead_val_lbl = self._add_slider(
             tune_card, 4, 0.0, 320.0, 180.0, lambda v: f"{int(round(v))} ms", self._on_slider_change
@@ -605,8 +737,11 @@ class VoiceLockApp(ctk.CTk):
         self.start_btn.configure(text=self.tr("btn_stop") if running else self.tr("btn_start"))
         self.monitor_switch.configure(text=self.tr("sw_monitor"))
         self.denoise_switch.configure(text=self.tr("sw_denoise"))
+        self.quiet_boost_switch.configure(text=self.tr("sw_quiet_boost"))
         self.bypass_switch.configure(text=self.tr("sw_bypass"))
         self.mute_switch.configure(text=self.tr("sw_mute"))
+        self.monitor_warn_lbl.configure(text=self.tr("monitor_warn"))
+        self.monitor_off_btn.configure(text=self.tr("monitor_off_btn"))
         self.tier_lbl.configure(text=self.tr("lbl_model_tier"))
         self.tier_hint_lbl.configure(text=self.tr("tier_hint"))
         self.sec_cal_lbl.configure(text=self.tr("sec_cal"))
@@ -615,6 +750,8 @@ class VoiceLockApp(ctk.CTk):
         self.cal_add_btn.configure(text=self.tr("btn_cal_add"))
         self.cal_clear_btn.configure(text=self.tr("btn_cal_clear"))
         self.sec_dev_lbl.configure(text=self.tr("sec_dev"))
+        self.vbcable_lbl.configure(text=self.tr("vbcable_missing"))
+        self.vbcable_btn.configure(text=self.tr("btn_install_vbcable"))
         self.lbl_in_widget.configure(text=self.tr("lbl_in"))
         self.lbl_out_widget.configure(text=self.tr("lbl_out"))
         self.lbl_mon_widget.configure(text=self.tr("lbl_mon_dev"))
@@ -630,6 +767,43 @@ class VoiceLockApp(ctk.CTk):
         self.close_tray_switch.configure(text=self.tr("sw_close_tray"))
         self.quit_btn.configure(text=self.tr("btn_quit"))
         self._update_profile_label()
+
+    # ---------------- 1-Click VB-Cable Auto-Setup ----------------
+
+    def _update_vbcable_banner(self) -> None:
+        if is_vbcable_installed(self.outputs):
+            self.vbcable_frame.grid_forget()
+        else:
+            self.vbcable_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 6))
+
+    def _start_vbcable_install(self) -> None:
+        if self._installing_vbcable or self._calibrating:
+            return
+        if self.audio_filter.get_telemetry().running:
+            self._toggle_running()
+
+        pref_spk = self.mon_var.get()
+        pref_mic = self.in_var.get()
+        self._installing_vbcable = True
+        self._vbcable_frac = 0.0
+        self._vbcable_error = ""
+        self._vbcable_done = False
+        self.vbcable_btn.configure(state="disabled")
+        self.start_btn.configure(state="disabled")
+
+        def _worker():
+            try:
+                install_vbcable(
+                    preferred_speaker=pref_spk,
+                    preferred_mic=pref_mic,
+                    on_progress=lambda f: setattr(self, "_vbcable_frac", f),
+                )
+            except Exception as exc:
+                self._vbcable_error = str(exc)
+            finally:
+                self._vbcable_done = True
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # ---------------- System Tray & Auto-Start ----------------
 
@@ -676,6 +850,7 @@ class VoiceLockApp(ctk.CTk):
         self.deiconify()
         self.lift()
         self.focus_force()
+        self.after(60, self._apply_window_icon)
 
     def _handle_minimized_startup(self) -> None:
         self.hide_to_tray()
@@ -798,6 +973,10 @@ class VoiceLockApp(ctk.CTk):
         if enabled and not self.denoiser.is_ready and not self._downloading_model:
             self._start_model_download(need_speaker=False, need_denoiser=True)
 
+    def _on_quiet_boost_change(self) -> None:
+        self.audio_filter.quiet_boost_enabled = bool(self.quiet_boost_switch.get())
+        self._save_config()
+
     def _start_model_download(self, need_speaker: bool = True, need_denoiser: bool = False) -> None:
         self._downloading_model = True
         self._download_frac = 0.0
@@ -852,7 +1031,8 @@ class VoiceLockApp(ctk.CTk):
                 (n for n in in_names if "Realtek" in n and "Microphone" in n),
                 next((n for n in in_names if "NVIDIA Broadcast" in n), in_names[0]),
             )
-            self.in_var.set(default_in)
+            if self.in_var.get() not in in_names:
+                self.in_var.set(default_in)
 
         if out_names:
             self.out_menu.configure(values=out_names)
@@ -862,17 +1042,19 @@ class VoiceLockApp(ctk.CTk):
             )
             self.out_var.set(default_out)
 
-            # Monitor headphones should default to real physical speakers/headphones (never virtual cables!)
-            self.mon_menu.configure(values=out_names)
+            # Monitor dropdown strictly excludes virtual cables so it never loops into Discord!
             real_hp = [
                 n for n in out_names
-                if ("CABLE" not in n and "Voicemeeter" not in n and "Steam" not in n and "Broadcast" not in n)
+                if ("cable" not in n.lower() and "voicemeeter" not in n.lower() and "steam" not in n.lower() and "broadcast" not in n.lower())
             ]
+            mon_choices = real_hp if real_hp else out_names
+            self.mon_menu.configure(values=mon_choices)
             default_mon = next(
-                (n for n in real_hp if "Realtek" in n or "Headphones" in n or "Speakers" in n),
-                real_hp[0] if real_hp else out_names[0],
+                (n for n in mon_choices if "Realtek" in n or "Headphones" in n or "Speakers" in n),
+                mon_choices[0],
             )
-            self.mon_var.set(default_mon)
+            if self.mon_var.get() not in mon_choices:
+                self.mon_var.set(default_mon)
 
     def _apply_saved_config(self) -> None:
         cfg = self.config_data
@@ -882,7 +1064,7 @@ class VoiceLockApp(ctk.CTk):
             self.in_var.set(cfg["input_device_name"])
         if cfg.get("output_device_name") in out_names:
             self.out_var.set(cfg["output_device_name"])
-        if cfg.get("monitor_device_name") in out_names:
+        if cfg.get("monitor_device_name") in out_names and "cable" not in cfg.get("monitor_device_name", "").lower():
             self.mon_var.set(cfg["monitor_device_name"])
 
         if "denoise_enabled" in cfg:
@@ -891,6 +1073,13 @@ class VoiceLockApp(ctk.CTk):
             else:
                 self.denoise_switch.deselect()
         self.audio_filter.denoise_enabled = bool(self.denoise_switch.get())
+
+        if "quiet_boost_enabled" in cfg:
+            if cfg["quiet_boost_enabled"]:
+                self.quiet_boost_switch.select()
+            else:
+                self.quiet_boost_switch.deselect()
+        self.audio_filter.quiet_boost_enabled = bool(self.quiet_boost_switch.get())
 
         if "db_threshold" in cfg:
             v = float(cfg["db_threshold"])
@@ -930,13 +1119,23 @@ class VoiceLockApp(ctk.CTk):
     def _on_mute_change(self) -> None:
         self.audio_filter.force_mute = bool(self.mute_switch.get())
 
+    def _update_monitor_warning_banner(self) -> None:
+        if bool(self.monitor_switch.get()):
+            self.monitor_warn_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=(0, 10))
+        else:
+            self.monitor_warn_frame.grid_forget()
+
+    def _turn_off_monitor(self) -> None:
+        self.monitor_switch.deselect()
+        self._on_monitor_change()
+
     def _on_monitor_change(self) -> None:
         want = bool(self.monitor_switch.get())
         _, _, mon_idx = self._get_selected_device_indices()
         if want and not self.audio_filter.get_telemetry().running:
-            # Automatically start filter when user flips "Hear Yourself" ON (just like Discord Mic Test!)
             self._toggle_running()
         self.audio_filter.set_monitor(want, mon_idx)
+        self._update_monitor_warning_banner()
 
     def _on_monitor_device_change(self) -> None:
         self._save_config()
@@ -954,11 +1153,12 @@ class VoiceLockApp(ctk.CTk):
         return in_idx, out_idx, mon_idx
 
     def _toggle_running(self) -> None:
-        if self._calibrating or self._downloading_model:
+        if self._calibrating or self._downloading_model or self._installing_vbcable:
             return
         if self.audio_filter.get_telemetry().running:
             self.audio_filter.stop()
             self.monitor_switch.deselect()
+            self._update_monitor_warning_banner()
             self.start_btn.configure(text=self.tr("btn_start"), fg_color="#16a34a", hover_color="#15803d")
             self.in_menu.configure(state="normal")
             self.out_menu.configure(state="normal")
@@ -973,6 +1173,7 @@ class VoiceLockApp(ctk.CTk):
         try:
             self.audio_filter.set_monitor(bool(self.monitor_switch.get()), mon_idx)
             self.audio_filter.start(in_idx, out_idx, mon_idx)
+            self._update_monitor_warning_banner()
             self.start_btn.configure(text=self.tr("btn_stop"), fg_color="#dc2626", hover_color="#b91c1c")
             self.in_menu.configure(state="disabled")
             self.out_menu.configure(state="disabled")
@@ -982,7 +1183,7 @@ class VoiceLockApp(ctk.CTk):
     # ---------------- Calibration ----------------
 
     def _start_calibration(self, duration: float = 10.0, append: bool = False) -> None:
-        if self._calibrating:
+        if self._calibrating or self._installing_vbcable:
             return
         if not self.speaker_engine.is_ready:
             messagebox.showinfo(self.tr("err_title"), self.tr("err_model_not_ready"))
@@ -1056,7 +1257,7 @@ class VoiceLockApp(ctk.CTk):
         elif n_added == 0:
             messagebox.showwarning(self.tr("cal_quiet_title"), self.tr("cal_quiet_msg"))
         else:
-            suggested_db = max(-52.0, min(-18.0, avg_db - 14.0))
+            suggested_db = max(-54.0, min(-20.0, avg_db - 16.0))
             self.db_slider.set(suggested_db)
             self.db_val_lbl.configure(text=f"{suggested_db:.0f} dB")
             self._on_slider_change(save=True)
@@ -1090,7 +1291,13 @@ class VoiceLockApp(ctk.CTk):
     # ---------------- Main-Thread Telemetry & Tray Event Loop ----------------
 
     def _poll_telemetry(self) -> None:
-        # Process any pending System Tray clicks safely on main thread
+        if self._show_event is not None:
+            try:
+                if ctypes.windll.kernel32.WaitForSingleObject(self._show_event, 0) == _WAIT_OBJECT_0:
+                    self.show_from_tray()
+            except Exception:
+                pass
+
         while True:
             try:
                 cmd = self._tray_cmds.get_nowait()
@@ -1110,7 +1317,25 @@ class VoiceLockApp(ctk.CTk):
                 self.quit_completely()
                 return
 
-        if self._downloading_model:
+        if self._installing_vbcable:
+            pct = int(round(self._vbcable_frac * 100))
+            self.status_banner.configure(
+                text=self.tr("vbcable_installing", pct=pct),
+                fg_color="#1d4ed8",
+                text_color="#ffffff",
+            )
+            if self._vbcable_done:
+                self._installing_vbcable = False
+                self.vbcable_btn.configure(state="normal")
+                self.start_btn.configure(state="normal")
+                self._populate_devices()
+                self._update_vbcable_banner()
+                self._save_config()
+                if self._vbcable_error:
+                    messagebox.showerror(self.tr("err_title"), self._vbcable_error)
+                elif is_vbcable_installed(self.outputs):
+                    messagebox.showinfo(self.tr("vbcable_ok_title"), self.tr("vbcable_ok_msg"))
+        elif self._downloading_model:
             pct = int(round(self._download_frac * 100))
             self.cal_progress.set(self._download_frac)
             self.status_banner.configure(
@@ -1153,7 +1378,6 @@ class VoiceLockApp(ctk.CTk):
         else:
             t = self.audio_filter.get_telemetry()
 
-            # Update tray icon color when running state changes
             if self._tray_icon is not None and t.running != self._tray_last_running_state:
                 self._tray_last_running_state = t.running
                 try:
@@ -1197,6 +1421,15 @@ class VoiceLockApp(ctk.CTk):
 
 
 if __name__ == "__main__":
-    minimized = "--minimized" in sys.argv
-    app = VoiceLockApp(start_minimized=minimized)
-    app.mainloop()
+    _mutex, _show_evt = acquire_single_instance_lock()
+    if _mutex is None:
+        sys.exit(0)
+    try:
+        minimized = "--minimized" in sys.argv
+        app = VoiceLockApp(start_minimized=minimized, show_event=_show_evt)
+        app.mainloop()
+    finally:
+        if _show_evt:
+            ctypes.windll.kernel32.CloseHandle(_show_evt)
+        if _mutex:
+            ctypes.windll.kernel32.CloseHandle(_mutex)

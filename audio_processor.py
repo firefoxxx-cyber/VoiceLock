@@ -1,9 +1,10 @@
 """
-VoiceLock v1.2 - Real-Time Audio Pipeline:
+VoiceLock v1.3 - Real-Time Audio Pipeline:
   - Optional 48kHz DeepFilterNet AI Noise & Keyboard Suppressor (ON/OFF live toggle!)
-  - Fast dB Proximity Gate + Rolling WeSpeaker (Plus/Pro) Verification
-  - Lookahead Delay Buffer + Click-Free Gain Envelope
-  - Dual Output: Primary Virtual Cable (Discord) + Live Toggleable Headphone Monitor ("Hear Yourself")
+  - Quiet-Speech dB Hysteresis (-9 dB sustain drop) + Gentle Soft-Voice Auto-Boost
+  - Rolling WeSpeaker (Plus/Pro) Verification + Blocking Queue (zero Windows timer jitter)
+  - Loopback Device Protection (blocks selecting CABLE Output as Mic Input)
+  - Dual Output: Primary Virtual Cable (Discord) + Live Headphone Monitor ("Hear Yourself")
 """
 from __future__ import annotations
 
@@ -111,7 +112,11 @@ class _SampleFIFO:
 
 
 def list_audio_devices() -> tuple[list[AudioDeviceInfo], list[AudioDeviceInfo]]:
-    """Return (inputs, outputs) preferring Windows DirectSound (shared-mode safe with Discord/Broadcast)."""
+    """
+    Return (safe_inputs, outputs) preferring Windows DirectSound.
+    Automatically excludes virtual loopback capture outputs ('CABLE Output', 'Voicemeeter Out')
+    from microphone inputs so users can never accidentally create a self-loop!
+    """
     hostapis = sd.query_hostapis()
     preferred_api = None
     for target in ("Windows DirectSound", "MME", "Windows WASAPI"):
@@ -128,11 +133,22 @@ def list_audio_devices() -> tuple[list[AudioDeviceInfo], list[AudioDeviceInfo]]:
         if preferred_api is not None and dev["hostapi"] != preferred_api:
             continue
         sr = int(dev["default_samplerate"])
+        name = dev["name"]
         if dev["max_input_channels"] > 0:
-            inputs.append(AudioDeviceInfo(idx, dev["name"], True, dev["max_input_channels"], sr))
+            # Block virtual cable outputs from being selected as input microphone!
+            low = name.lower()
+            if "cable output" not in low and "voicemeeter out" not in low:
+                inputs.append(AudioDeviceInfo(idx, name, True, dev["max_input_channels"], sr))
         if dev["max_output_channels"] > 0:
-            outputs.append(AudioDeviceInfo(idx, dev["name"], False, dev["max_output_channels"], sr))
+            outputs.append(AudioDeviceInfo(idx, name, False, dev["max_output_channels"], sr))
     return inputs, outputs
+
+
+def is_vbcable_installed(outputs: Optional[list[AudioDeviceInfo]] = None) -> bool:
+    """Return True if VB-Audio Virtual Cable ('CABLE Input') is available."""
+    if outputs is None:
+        _, outputs = list_audio_devices()
+    return any("cable input" in d.name.lower() for d in outputs)
 
 
 def _resample_fast(mono: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -154,7 +170,6 @@ def record_calibration_audio(
     on_progress=None,
     cancel_event: Optional[threading.Event] = None,
 ) -> np.ndarray:
-    """Record mono audio from selected microphone (optionally cleaned by DeepFilterNet) -> 16kHz float32."""
     dev = sd.query_devices(input_device_index)
     sr = int(dev["default_samplerate"])
     chunks: list[np.ndarray] = []
@@ -202,11 +217,10 @@ def record_calibration_audio(
 
 class RealTimeVoiceFilter:
     """
-    Non-blocking real-time voice pipeline:
-      - _input_callback pushes raw mic audio into _raw_queue (< 0.02 ms, zero DSP in callback!)
-      - _dsp_loop runs optional 48kHz DeepFilterNet denoiser, dB gate, lookahead buffer, smooth gain ramp,
-        and writes processed audio to _out_fifo (Discord cable) AND optional _mon_fifo ("Hear Yourself")
-      - _verify_loop runs WeSpeaker (Plus ResNet34 or Pro ResNet293) speaker verification
+    Smooth, zero-jitter real-time voice pipeline with quiet-speech hysteresis & auto-boost:
+      - Dual-threshold dB hysteresis: once your voice opens the gate, sustain threshold drops by 9 dB
+        so speaking softly / whispering mid-sentence never mutes you!
+      - Gentle soft-voice upward boost (+0..+5.5 dB for quiet verified speech) with soft-knee limiting.
     """
 
     def __init__(
@@ -217,17 +231,16 @@ class RealTimeVoiceFilter:
         self.speaker_engine = speaker_engine
         self.denoiser = denoiser
 
-        # Live-adjustable parameters
         self.denoise_enabled: bool = True
-        self.db_threshold: float = -42.0
-        self.match_threshold: float = 0.38
-        self.hold_ms: float = 550.0
+        self.quiet_boost_enabled: bool = True
+        self.db_threshold: float = -44.0
+        self.match_threshold: float = 0.36
+        self.hold_ms: float = 650.0
         self.lookahead_ms: float = 180.0
         self.output_gain_db: float = 4.0
         self.bypass: bool = False
         self.force_mute: bool = False
 
-        # Live Headphone Monitor ("Hear Yourself" like Discord Mic Test)
         self._monitor_enabled: bool = False
         self._monitor_device: int = -1
         self._mon_stream: Optional[sd.OutputStream] = None
@@ -236,7 +249,6 @@ class RealTimeVoiceFilter:
         self._mon_fifo = _SampleFIFO(96000)
         self._mon_lock = threading.Lock()
 
-        # Primary streams & threads
         self._running = False
         self._stop_event = threading.Event()
         self._in_stream: Optional[sd.InputStream] = None
@@ -244,7 +256,7 @@ class RealTimeVoiceFilter:
         self._dsp_thread: Optional[threading.Thread] = None
         self._verify_thread: Optional[threading.Thread] = None
 
-        self._raw_queue: queue.SimpleQueue[np.ndarray] = queue.SimpleQueue()
+        self._raw_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=40)
         self._delay_fifo = _SampleFIFO(96000)
         self._out_fifo = _SampleFIFO(96000)
         self._ai_queue: queue.SimpleQueue[tuple[np.ndarray, int, float, bool]] = queue.SimpleQueue()
@@ -255,6 +267,7 @@ class RealTimeVoiceFilter:
         self._foreign_streak = 0
         self._gate_open = False
         self._current_gain = 0.0
+        self._smoothed_auto_boost_db = 0.0
         self._last_db = -80.0
         self._last_inference_ms = 0.0
         self._state = "STOPPED"
@@ -281,14 +294,12 @@ class RealTimeVoiceFilter:
         )
 
     def set_monitor(self, enabled: bool, monitor_device: int = -1) -> None:
-        """Toggle 'Hear Yourself' headphone monitor live without interrupting Discord output!"""
         with self._mon_lock:
             if monitor_device >= 0:
                 self._monitor_device = monitor_device
             self._monitor_enabled = enabled
             self._close_monitor_stream_locked()
             if enabled and self._running and self._monitor_device >= 0:
-                # Avoid opening duplicate stream if primary output is already the exact same speaker
                 if self._monitor_device != self._out_device:
                     self._open_monitor_stream_locked()
 
@@ -354,6 +365,7 @@ class RealTimeVoiceFilter:
         self._foreign_streak = 0
         self._gate_open = False
         self._current_gain = 0.0
+        self._smoothed_auto_boost_db = 0.0
         self._last_db = -80.0
         self._state = "SILENCE"
 
@@ -417,8 +429,10 @@ class RealTimeVoiceFilter:
         if not self._running:
             return
         mono = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
-        if self._raw_queue.qsize() < 35:
+        try:
             self._raw_queue.put_nowait(mono)
+        except queue.Full:
+            pass
 
     def _output_callback(self, outdata, frames, time_info, status):
         block = self._out_fifo.read(frames)
@@ -437,13 +451,11 @@ class RealTimeVoiceFilter:
             outdata[:, 1] = block
 
     def _dsp_loop(self):
-        """Runs streaming DeepFilterNet (when ON), dB gate, lookahead buffer, and smooth gain envelope."""
         prev_dn_state = False
         while not self._stop_event.is_set():
             try:
-                raw_mono = self._raw_queue.get_nowait()
+                raw_mono = self._raw_queue.get(timeout=0.05)
             except queue.Empty:
-                time.sleep(0.004)
                 continue
 
             use_dn = bool(self.denoise_enabled and self.denoiser is not None and self.denoiser.is_ready)
@@ -464,7 +476,18 @@ class RealTimeVoiceFilter:
             db = compute_db(work_mono)
             self._last_db = db
 
-            above_db = db >= self.db_threshold
+            hold_sec = self.hold_ms / 1000.0
+            recently_matched_user = (now - self._last_user_match_time) <= hold_sec
+
+            # QUIET-SPEECH HYSTERESIS:
+            # While gate is open / user is speaking, lower effective dB threshold by 9 dB
+            # so trailing soft syllables or quiet speaking never drop below the gate!
+            effective_db_thr = (
+                max(-62.0, self.db_threshold - 9.0)
+                if (self._gate_open or recently_matched_user)
+                else self.db_threshold
+            )
+            above_db = db >= effective_db_thr
             if above_db:
                 self._last_above_db_time = now
 
@@ -482,9 +505,7 @@ class RealTimeVoiceFilter:
                     self._delay_fifo.read(excess)
                 delayed = self._delay_fifo.read(len(work_mono))
 
-            hold_sec = self.hold_ms / 1000.0
             recently_above_db = (now - self._last_above_db_time) <= hold_sec
-            recently_matched_user = (now - self._last_user_match_time) <= hold_sec
 
             if self.force_mute:
                 target_open = False
@@ -504,7 +525,7 @@ class RealTimeVoiceFilter:
                     self._state = "USER"
                 else:
                     target_open = False
-                    self._state = "FOREIGN" if above_db else "SILENCE"
+                    self._state = "FOREIGN" if (db >= self.db_threshold) else "SILENCE"
 
             self._gate_open = target_open
 
@@ -514,28 +535,40 @@ class RealTimeVoiceFilter:
                 step = 1.0 / max(1.0, 0.015 * work_sr)
                 gains = np.minimum(1.0, self._current_gain + step * np.arange(1, n + 1, dtype=np.float32))
             elif target_gain < self._current_gain:
-                step = 1.0 / max(1.0, 0.045 * work_sr)
+                # Smooth 65ms release prevents abrupt cutoffs on quiet word endings
+                step = 1.0 / max(1.0, 0.065 * work_sr)
                 gains = np.maximum(0.0, self._current_gain - step * np.arange(1, n + 1, dtype=np.float32))
             else:
                 gains = np.full(n, target_gain, dtype=np.float32)
 
             self._current_gain = float(gains[-1])
-            makeup = float(10.0 ** (self.output_gain_db / 20.0))
-            processed = np.clip(delayed * gains * makeup, -1.0, 1.0)
 
-            # 1. Write to Primary Output (Discord CABLE Input)
+            # Gentle upward auto-boost for quiet speech (lifts -50..-26 dB voice by up to +5.5 dB smoothly)
+            if self.quiet_boost_enabled and target_open and db > -58.0 and db < -26.0:
+                desired_boost = min(5.5, (-26.0 - db) * 0.25)
+            else:
+                desired_boost = 0.0
+            self._smoothed_auto_boost_db = 0.85 * self._smoothed_auto_boost_db + 0.15 * desired_boost
+
+            total_gain_db = self.output_gain_db + self._smoothed_auto_boost_db
+            makeup = float(10.0 ** (total_gain_db / 20.0))
+            amplified = delayed * gains * makeup
+            # Soft-knee limiter above 0.75 so loud speech never hard-clips
+            processed = np.tanh(amplified * 0.95).astype(np.float32)
+
+            # 1. Write to Primary Output (Discord CABLE Input) with jitter-proof cushion
             out_chunk = _resample_fast(processed, work_sr, self._out_sr)
-            max_out_buf = int(self._out_sr * 0.14)
+            max_out_buf = int(self._out_sr * 0.25)
             if self._out_fifo.available() > max_out_buf:
-                self._out_fifo.read(self._out_fifo.available() - int(self._out_sr * 0.05))
+                self._out_fifo.read(self._out_fifo.available() - int(self._out_sr * 0.10))
             self._out_fifo.write(out_chunk)
 
             # 2. Write to Optional Live Headphone Monitor ("Hear Yourself")
             if self._monitor_enabled and self._mon_stream is not None:
                 mon_chunk = _resample_fast(processed, work_sr, self._mon_sr)
-                max_mon_buf = int(self._mon_sr * 0.14)
+                max_mon_buf = int(self._mon_sr * 0.25)
                 if self._mon_fifo.available() > max_mon_buf:
-                    self._mon_fifo.read(self._mon_fifo.available() - int(self._mon_sr * 0.05))
+                    self._mon_fifo.read(self._mon_fifo.available() - int(self._mon_sr * 0.10))
                 self._mon_fifo.write(mon_chunk)
 
     def _verify_loop(self):
@@ -556,7 +589,7 @@ class RealTimeVoiceFilter:
                     break
 
                 if above_db:
-                    if ts - last_speech_t > 0.90:
+                    if ts - last_speech_t > 1.10:
                         ring_filled = 0
                     last_speech_t = ts
                     chunk_16k = _resample_fast(mono, src_sr, MODEL_SAMPLE_RATE)
@@ -570,18 +603,19 @@ class RealTimeVoiceFilter:
                         ring_filled = min(ring_len, ring_filled + n)
 
             now = time.perf_counter()
-            if (now - last_speech_t) > 0.90:
+            if (now - last_speech_t) > 1.10:
                 self._current_similarity = 0.0
                 self._foreign_streak = 0
                 ring_filled = 0
 
+            infer_interval = 0.14 if self.speaker_engine.tier == "pro" else 0.065
             if (
                 self.speaker_engine.has_profile
                 and not self.bypass
                 and not self.force_mute
                 and ring_filled >= min_samples
-                and (now - last_speech_t) <= 0.45
-                and (now - last_infer_t) >= 0.060
+                and (now - last_speech_t) <= 0.55
+                and (now - last_infer_t) >= infer_interval
             ):
                 last_infer_t = now
                 t0 = time.perf_counter()
@@ -591,9 +625,11 @@ class RealTimeVoiceFilter:
                 if score is not None:
                     self._current_similarity = score
                     dur_sec = ring_filled / float(MODEL_SAMPLE_RATE)
-                    short_bonus = 0.05 if dur_sec < 0.50 else 0.0
-                    open_thr = max(0.15, self.match_threshold - short_bonus)
-                    close_thr = max(0.12, open_thr - 0.08)
+                    short_bonus = 0.06 if dur_sec < 0.55 else 0.0
+                    # Extra 0.04 tolerance when user is ALREADY actively speaking softly
+                    quiet_sustain_bonus = 0.04 if (self._gate_open and self._last_db < self.db_threshold) else 0.0
+                    open_thr = max(0.14, self.match_threshold - short_bonus - quiet_sustain_bonus)
+                    close_thr = max(0.11, open_thr - 0.09)
 
                     if score >= open_thr:
                         self._last_user_match_time = time.perf_counter()

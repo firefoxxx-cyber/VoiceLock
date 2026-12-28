@@ -1,9 +1,10 @@
 """
-VoiceLock v1.2 - Local AI Speaker Verification + 48kHz DeepFilterNet Denoiser
+VoiceLock v1.3 - Local AI Speaker Verification + 48kHz DeepFilterNet Denoiser
 Supports:
   - Plus: WeSpeaker ResNet34 (fast, ~25 MB, ~15 ms)
   - Pro:  WeSpeaker ResNet293 LM (maximum accuracy, ~110 MB)
   - Noise Isolation: DeepFilterNet (DPDFNet2 48kHz HR ONNX, ~10 MB, ~4 ms/frame)
+  - High sensitivity RMS normalization for quiet / soft speaking
 """
 from __future__ import annotations
 
@@ -63,12 +64,15 @@ def compute_db(audio: np.ndarray) -> float:
     return float(max(-80.0, min(0.0, db)))
 
 
-def normalize_rms(audio: np.ndarray, target_rms: float = 0.125, max_gain: float = 25.0) -> np.ndarray:
-    """Normalize speech slice to consistent volume (~-18 dBFS) so quiet/loud speech gives stable embeddings."""
+def normalize_rms(audio: np.ndarray, target_rms: float = 0.125, max_gain: float = 38.0) -> np.ndarray:
+    """
+    Normalize speech slice to consistent volume (~-18 dBFS) with higher max_gain (38x)
+    so even quiet / whispered speech (-52 dB) yields crisp, stable speaker embeddings.
+    """
     if audio.size == 0:
         return audio
     rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
-    if rms < 1e-5:
+    if rms < 3e-6:
         return audio
     gain = min(max_gain, target_rms / rms)
     return np.clip(audio * gain, -1.0, 1.0).astype(np.float32)
@@ -80,7 +84,6 @@ def download_file_atomic(
     min_bytes: int = 1_000_000,
     on_progress: Optional[Callable[[float], None]] = None,
 ) -> Path:
-    """Download a model file atomically if missing."""
     if dest_path.exists() and dest_path.stat().st_size >= min_bytes:
         return dest_path
 
@@ -143,7 +146,6 @@ class StreamingDeepFilterDenoiser:
             self.denoiser.reset()
 
     def process(self, mono: np.ndarray, sample_rate: int) -> tuple[np.ndarray, int]:
-        """Run streaming DeepFilterNet on mono float32 chunk; returns (clean_samples, out_sample_rate)."""
         if self.denoiser is None or mono.size == 0:
             return mono, sample_rate
         res = self.denoiser.run(np.ascontiguousarray(mono, dtype=np.float32), int(sample_rate))
@@ -227,7 +229,7 @@ class SpeakerEngine:
         self,
         audio_16k: np.ndarray,
         append: bool = False,
-        min_speech_db: float = -44.0,
+        min_speech_db: float = -50.0,
     ) -> tuple[int, float]:
         wav = np.ascontiguousarray(audio_16k, dtype=np.float32)
         frame_len = int(MODEL_SAMPLE_RATE * 0.03)

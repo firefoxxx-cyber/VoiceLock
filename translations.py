@@ -1,5 +1,5 @@
 """
-VoiceLock v1.2 - Multilingual UI Dictionary (EN default, SK, DE, PL)
+VoiceLock v1.3 - Multilingual UI Dictionary (EN default, SK, DE, PL)
 """
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ SUPPORTED_LANGUAGES = ("en", "sk", "de", "pl")
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
         "window_title": "VoiceLock v{ver} — AI Personal Voice Filter",
-        "header_title": "🎙️ VoiceLock — AI Personal Voice Filter",
+        "header_title": "VoiceLock — AI Personal Voice Filter",
         "support_btn": "❤️ Support €0.99",
         "tray_btn": "🗕 Tray",
         "profile_loaded": "✅ Profile ({n})",
@@ -23,8 +23,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_stop": "⏹ Stop Filter",
         "sw_monitor": "🎧 Hear Yourself (Test)",
         "sw_denoise": "🔇 DeepFilterNet (Noise & Keyboard)",
+        "sw_quiet_boost": "🔈 Quiet-Voice Boost",
         "sw_bypass": "Bypass",
         "sw_mute": "Mute All",
+        "monitor_warn": "⚠️ \"Hear Yourself\" is ON — turn it OFF after testing so you don't hear yourself twice!",
+        "monitor_off_btn": "Turn Off",
         "lbl_model_tier": "AI Voice Model:",
         "tier_hint": "Plus (ResNet34) = ultra-fast ~15 ms | Pro (ResNet293) = max accuracy (downloads ~110 MB once)",
         "sec_cal": "1. Voice Calibration (Read Alphabet / Short Text)",
@@ -37,13 +40,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_cal_add": "➕ Add Extra Sample (6 s)",
         "btn_cal_clear": "🗑️ Delete Profile",
         "sec_dev": "2. Audio Devices (Discord Cable + Headphones Monitor)",
+        "vbcable_missing": "⚠️ Virtual Cable for Discord is not installed yet.",
+        "btn_install_vbcable": "⚡ Install Virtual Cable (1-Click Free)",
+        "vbcable_installing": "⬇️ Installing Virtual Cable (confirm Windows prompt)... {pct} %",
+        "vbcable_ok_title": "Virtual Cable Installed!",
+        "vbcable_ok_msg": (
+            "VB-Audio Virtual Cable is installed and your real headphones & microphone were kept as Windows defaults!\n\n"
+            "Output is now set to \"CABLE Input\". In Discord, select Input Device = \"CABLE Output\"."
+        ),
         "lbl_in": "Input (Microphone):",
         "lbl_out": "Output (To Discord):",
         "lbl_mon_dev": "Headphones (For Test):",
         "dev_hint": (
             "💡 Keep Output on \"CABLE Input\" and set Discord Input Device to \"CABLE Output\". "
-            "Toggle \"🎧 Hear Yourself (Test)\" ON anytime to test your filtered voice in your headphones, "
-            "then toggle it OFF while keeping the filter running for Discord!"
+            "Virtual cable outputs are hidden from Input so you can never accidentally create a feedback loop!"
         ),
         "sec_tune": "3. Fine-Tuning (dB Proximity Gate + AI Strictness)",
         "lbl_db": "Volume Gate (dB):",
@@ -78,7 +88,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "cal_ok_msg": (
             "Your voice profile has been saved ({n} samples).\n"
             "Your average loudness: {db:.1f} dB\n"
-            "Auto-tuned dB Gate: {gate:.0f} dB\n\n"
+            "Auto-tuned dB Gate: {gate:.0f} dB (with -9 dB quiet-speech sustain!)\n\n"
             "Now click \"Start Filter\"!"
         ),
         "support_title": "Support VoiceLock (€0.99)",
@@ -95,7 +105,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "sk": {
         "window_title": "VoiceLock v{ver} — AI Filter len pre tvoj hlas",
-        "header_title": "🎙️ VoiceLock — AI Filter len pre tvoj hlas",
+        "header_title": "VoiceLock — AI Filter len pre tvoj hlas",
         "support_btn": "❤️ Podporiť 0,99 €",
         "tray_btn": "🗕 Do lišty",
         "profile_loaded": "✅ Profil ({n})",
@@ -110,8 +120,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_stop": "⏹ Zastaviť filter",
         "sw_monitor": "🎧 Počuť sa (Test)",
         "sw_denoise": "🔇 DeepFilterNet (Šum a klávesnica)",
+        "sw_quiet_boost": "🔈 Tichá reč (Boost)",
         "sw_bypass": "Bypass",
         "sw_mute": "Stlmiť (Mute)",
+        "monitor_warn": "⚠️ „Počuť sa (Test)“ je ZAPNUTÉ — po teste ho VYPNI, aby si sa nepočul dvakrát!",
+        "monitor_off_btn": "Vypnúť",
         "lbl_model_tier": "AI Model hlasu:",
         "tier_hint": "Plus (ResNet34) = ultra rýchly ~15 ms | Pro (ResNet293) = max. presnosť (stiahne ~110 MB pri 1. zapnutí)",
         "sec_cal": "1. Kalibrácia tvojho hlasu (Abeceda / krátky text)",
@@ -124,13 +137,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_cal_add": "➕ Pridať ďalšiu vzorku (6 s)",
         "btn_cal_clear": "🗑️ Zmazať profil",
         "sec_dev": "2. Audio zariadenia (Kábel pre Discord + Slúchadlá na test)",
+        "vbcable_missing": "⚠️ Virtuálny kábel pre Discord ešte nie je nainštalovaný.",
+        "btn_install_vbcable": "⚡ Nainštalovať Virtual Cable (1-klik zadarmo)",
+        "vbcable_installing": "⬇️ Inštalujem Virtual Cable (potvrď okno Windows)... {pct} %",
+        "vbcable_ok_title": "Virtual Cable nainštalovaný!",
+        "vbcable_ok_msg": (
+            "VB-Audio Virtual Cable bol nainštalovaný a tvoje slúchadlá aj mikrofón ostali predvolené vo Windows!\n\n"
+            "Výstup je nastavený na „CABLE Input“. V Discorde vyber Input Device = „CABLE Output“."
+        ),
         "lbl_in": "Vstup (Mikrofón):",
         "lbl_out": "Výstup (Do Discordu):",
         "lbl_mon_dev": "Slúchadlá (Na odposluch):",
         "dev_hint": (
             "💡 Výstup nechaj trvalo na „CABLE Input“ a v Discorde nastav Input Device = „CABLE Output“. "
-            "Prepínačom „🎧 Počuť sa (Test)“ si kedykoľvek vyskúšaš, ako ťa počuť, "
-            "a potom ho len vypneš — filter pre Discord beží ďalej bez prepínania!"
+            "Virtuálne výstupy sú vo Vstupe automaticky skryté, takže sa mikrofón nikdy nezacyklí!"
         ),
         "sec_tune": "3. Jemné doladenie (dB prah + AI prísnosť)",
         "lbl_db": "Prah hlasitosti (dB Gate):",
@@ -165,7 +185,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "cal_ok_msg": (
             "Tvoj hlasový profil bol uložený ({n} vzoriek).\n"
             "Tvoja priemerná hlasitosť: {db:.1f} dB\n"
-            "Automaticky nastavený dB Gate: {gate:.0f} dB\n\n"
+            "Automaticky nastavený dB Gate: {gate:.0f} dB (s -9 dB toleranciou pre tichú reč!)\n\n"
             "Teraz klikni na „Spustiť filter“!"
         ),
         "support_title": "Podporiť VoiceLock (0,99 €)",
@@ -182,7 +202,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "de": {
         "window_title": "VoiceLock v{ver} — KI-Sprachfilter nur für deine Stimme",
-        "header_title": "🎙️ VoiceLock — KI-Sprachfilter",
+        "header_title": "VoiceLock — KI-Sprachfilter",
         "support_btn": "❤️ Support 0,99 €",
         "tray_btn": "🗕 Tray",
         "profile_loaded": "✅ Profil ({n})",
@@ -197,8 +217,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_stop": "⏹ Filter stoppen",
         "sw_monitor": "🎧 Sich selbst hören (Test)",
         "sw_denoise": "🔇 DeepFilterNet (Rauschen & Tastatur)",
+        "sw_quiet_boost": "🔈 Leise-Stimme-Boost",
         "sw_bypass": "Bypass",
         "sw_mute": "Alles stumm",
+        "monitor_warn": "⚠️ „Sich selbst hören“ ist EIN — nach dem Test AUSSCHALTEN, damit du dich nicht doppelt hörst!",
+        "monitor_off_btn": "Ausschalten",
         "lbl_model_tier": "KI-Sprachmodell:",
         "tier_hint": "Plus (ResNet34) = ultraschnell ~15 ms | Pro (ResNet293) = max. Genauigkeit (lädt einmalig ~110 MB)",
         "sec_cal": "1. Stimmkalibrierung (Alphabet / kurzen Text vorlesen)",
@@ -211,13 +234,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_cal_add": "➕ Weitere Probe hinzufügen (6 s)",
         "btn_cal_clear": "🗑️ Profil löschen",
         "sec_dev": "2. Audiogeräte (Discord-Kabel + Kopfhörer-Test)",
+        "vbcable_missing": "⚠️ Virtuelles Kabel für Discord ist noch nicht installiert.",
+        "btn_install_vbcable": "⚡ Virtual Cable installieren (1-Klick kostenlos)",
+        "vbcable_installing": "⬇️ Installiere Virtual Cable (Windows-Abfrage bestätigen)... {pct} %",
+        "vbcable_ok_title": "Virtual Cable installiert!",
+        "vbcable_ok_msg": (
+            "VB-Audio Virtual Cable wurde installiert und deine echten Kopfhörer & Mikrofon blieben Windows-Standard!\n\n"
+            "Ausgang steht jetzt auf „CABLE Input“. Wähle in Discord Eingabegerät = „CABLE Output“."
+        ),
         "lbl_in": "Eingang (Mikrofon):",
         "lbl_out": "Ausgang (Zu Discord):",
         "lbl_mon_dev": "Kopfhörer (Für Test):",
         "dev_hint": (
             "💡 Lass den Ausgang auf „CABLE Input“ und wähle in Discord „CABLE Output“ als Eingabegerät. "
-            "Schalte „🎧 Sich selbst hören (Test)“ jederzeit EIN zum Testen und danach wieder AUS — "
-            "der Filter läuft für Discord nahtlos weiter!"
+            "Virtuelle Kabelausgänge sind im Eingang ausgeblendet, um Rückkopplungen sicher zu verhindern!"
         ),
         "sec_tune": "3. Feineinstellung (dB-Gate + KI-Strenge)",
         "lbl_db": "Lautstärke-Gate (dB):",
@@ -252,7 +282,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "cal_ok_msg": (
             "Dein Stimmprofil wurde gespeichert ({n} Proben).\n"
             "Durchschnittliche Lautstärke: {db:.1f} dB\n"
-            "Automatisch eingestelltes dB-Gate: {gate:.0f} dB\n\n"
+            "Automatisch eingestelltes dB-Gate: {gate:.0f} dB (mit -9 dB Toleranz für leises Sprechen!)\n\n"
             "Klicke jetzt auf „Filter starten“!"
         ),
         "support_title": "VoiceLock unterstützen (0,99 €)",
@@ -269,7 +299,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "pl": {
         "window_title": "VoiceLock v{ver} — Filtr AI tylko dla Twojego głosu",
-        "header_title": "🎙️ VoiceLock — Filtr głosu AI",
+        "header_title": "VoiceLock — Filtr głosu AI",
         "support_btn": "❤️ Wesprzyj 0,99 €",
         "tray_btn": "🗕 Zasobnik",
         "profile_loaded": "✅ Profil ({n})",
@@ -284,8 +314,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_stop": "⏹ Zatrzymaj filtr",
         "sw_monitor": "🎧 Słysz siebie (Test)",
         "sw_denoise": "🔇 DeepFilterNet (Szum i klawiatura)",
+        "sw_quiet_boost": "🔈 Wzmocnienie cichego głosu",
         "sw_bypass": "Bypass",
         "sw_mute": "Wycisz wszystko",
+        "monitor_warn": "⚠️ „Słysz siebie (Test)” jest WŁĄCZONE — wyłącz po teście, aby nie słyszeć się podwójnie!",
+        "monitor_off_btn": "Wyłącz",
         "lbl_model_tier": "Model głosu AI:",
         "tier_hint": "Plus (ResNet34) = ultraszybki ~15 ms | Pro (ResNet293) = maks. dokładność (pobiera raz ~110 MB)",
         "sec_cal": "1. Kalibracja głosu (Przeczytaj alfabet / krótki tekst)",
@@ -298,13 +331,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_cal_add": "➕ Dodaj próbkę (6 s)",
         "btn_cal_clear": "🗑️ Usuń profil",
         "sec_dev": "2. Urządzenia audio (Kabel do Discorda + Słuchawki do testu)",
+        "vbcable_missing": "⚠️ Wirtualny kabel dla Discorda nie jest jeszcze zainstalowany.",
+        "btn_install_vbcable": "⚡ Zainstaluj Virtual Cable (1-klik za darmo)",
+        "vbcable_installing": "⬇️ Instalowanie Virtual Cable (potwierdź okno Windows)... {pct} %",
+        "vbcable_ok_title": "Virtual Cable zainstalowany!",
+        "vbcable_ok_msg": (
+            "VB-Audio Virtual Cable został zainstalowany, a Twoje słuchawki i mikrofon pozostały domyślne w Windows!\n\n"
+            "Wyjście ustawiono na „CABLE Input”. W Discordzie wybierz Urządzenie wejściowe = „CABLE Output”."
+        ),
         "lbl_in": "Wejście (Mikrofon):",
         "lbl_out": "Wyjście (Do Discorda):",
         "lbl_mon_dev": "Słuchawki (Do odsłuchu):",
         "dev_hint": (
             "💡 Zostaw Wyjście na „CABLE Input”, a w Discordzie wybierz Urządzenie wejściowe = „CABLE Output”. "
-            "Włącz „🎧 Słysz siebie (Test)”, aby przetestować swój głos w słuchawkach, a potem go wyłącz — "
-            "filtr będzie dalej działał dla Discorda!"
+            "Wirtualne wyjścia są ukryte w Wejściu, więc nigdy przypadkowo nie zapętlisz dźwięku!"
         ),
         "sec_tune": "3. Dostrajanie (Bramka dB + Czułość AI)",
         "lbl_db": "Bramka głośności (dB):",
@@ -339,7 +379,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "cal_ok_msg": (
             "Twój profil głosu został zapisany ({n} próbek).\n"
             "Średnia głośność: {db:.1f} dB\n"
-            "Automatycznie ustawiona bramka dB: {gate:.0f} dB\n\n"
+            "Automatycznie ustawiona bramka dB: {gate:.0f} dB (z tolerancją -9 dB dla cichej mowy!)\n\n"
             "Teraz kliknij „Uruchom filtr”!"
         ),
         "support_title": "Wesprzyj VoiceLock (0,99 €)",
