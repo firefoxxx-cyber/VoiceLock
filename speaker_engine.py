@@ -1,5 +1,8 @@
 """
-VoiceLock - Local AI Speaker Verification Engine (WeSpeaker ResNet34 ONNX)
+VoiceLock - Local AI Speaker Verification Engine
+Supports:
+  - Plus: WeSpeaker ResNet34 (fast, ~25 MB, ~15 ms)
+  - Pro:  WeSpeaker ResNet293 LM (maximum accuracy, ~110 MB)
 """
 from __future__ import annotations
 
@@ -13,11 +16,31 @@ import sherpa_onnx
 
 
 MODEL_SAMPLE_RATE = 16000
-MODEL_FILENAME = "wespeaker_en_voxceleb_resnet34.onnx"
-MODEL_DOWNLOAD_URL = (
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-    "speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx"
-)
+
+MODEL_TIERS = {
+    "plus": {
+        "label": "Plus (ResNet34)",
+        "filename": "wespeaker_en_voxceleb_resnet34.onnx",
+        "profile_name": "voice_profile_plus.npz",
+        "size_label": "~25 MB",
+        "url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+            "speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx"
+        ),
+    },
+    "pro": {
+        "label": "Pro (ResNet293)",
+        "filename": "wespeaker_en_voxceleb_resnet293_LM.onnx",
+        "profile_name": "voice_profile_pro.npz",
+        "size_label": "~110 MB",
+        "url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+            "speaker-recongition-models/wespeaker_en_voxceleb_resnet293_LM.onnx"
+        ),
+    },
+}
+
+MODEL_FILENAME = MODEL_TIERS["plus"]["filename"]
 
 
 def compute_db(audio: np.ndarray) -> float:
@@ -43,13 +66,15 @@ def normalize_rms(audio: np.ndarray, target_rms: float = 0.125, max_gain: float 
 
 
 def ensure_model_downloaded(
+    tier: str,
     model_path: Path,
     on_progress: Optional[Callable[[float], None]] = None,
 ) -> Path:
-    """Download the official WeSpeaker ResNet34 ONNX model (~25 MB) if not already present."""
+    """Download the official ONNX model for the selected tier ('plus' or 'pro') if missing."""
     if model_path.exists() and model_path.stat().st_size > 10_000_000:
         return model_path
 
+    url = MODEL_TIERS[tier]["url"]
     model_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = model_path.with_suffix(".onnx.part")
 
@@ -58,15 +83,16 @@ def ensure_model_downloaded(
             frac = min(1.0, (block_num * block_size) / float(total_size))
             on_progress(frac)
 
-    urllib.request.urlretrieve(MODEL_DOWNLOAD_URL, str(tmp_path), reporthook=_reporthook)
+    urllib.request.urlretrieve(url, str(tmp_path), reporthook=_reporthook)
     os.replace(tmp_path, model_path)
     return model_path
 
 
 class SpeakerEngine:
-    """Extracts 256-dim speaker embeddings via sherpa-onnx and matches against the user's voice profile."""
+    """Extracts speaker embeddings via sherpa-onnx and matches against the active tier's voice profile."""
 
-    def __init__(self, model_path: str | Path, profile_path: str | Path, num_threads: int = 2):
+    def __init__(self, model_path: str | Path, profile_path: str | Path, tier: str = "plus", num_threads: int = 2):
+        self.tier = tier if tier in MODEL_TIERS else "plus"
         self.model_path = Path(model_path)
         self.profile_path = Path(profile_path)
         self.num_threads = num_threads
@@ -79,6 +105,21 @@ class SpeakerEngine:
 
         if self.model_path.exists():
             self.initialize_model()
+
+    def switch_tier(self, tier: str, model_path: str | Path, profile_path: str | Path) -> bool:
+        """Switch active model tier ('plus' or 'pro'). Returns True if model is already on disk and loaded."""
+        self.tier = tier if tier in MODEL_TIERS else "plus"
+        self.model_path = Path(model_path)
+        self.profile_path = Path(profile_path)
+        self.extractor = None
+        self.embeddings = None
+        self.centroid = None
+        self.calibrated_db = None
+
+        if self.model_path.exists() and self.model_path.stat().st_size > 10_000_000:
+            self.initialize_model()
+            return True
+        return False
 
     @property
     def is_ready(self) -> bool:
@@ -106,7 +147,6 @@ class SpeakerEngine:
         return 0 if self.embeddings is None else int(self.embeddings.shape[0])
 
     def extract_embedding(self, audio_16k: np.ndarray) -> Optional[np.ndarray]:
-        """Compute L2-normalized embedding from RMS-normalized 16kHz float32 mono waveform."""
         if self.extractor is None or audio_16k.size < int(MODEL_SAMPLE_RATE * 0.20):
             return None
         wav = np.ascontiguousarray(normalize_rms(audio_16k), dtype=np.float32)
@@ -127,10 +167,6 @@ class SpeakerEngine:
         append: bool = False,
         min_speech_db: float = -44.0,
     ) -> tuple[int, float]:
-        """
-        Slice active speech from recorded 16kHz audio into multi-scale windows (0.7s + 1.4s),
-        compute RMS-normalized speaker embeddings, and save the voice profile.
-        """
         wav = np.ascontiguousarray(audio_16k, dtype=np.float32)
         frame_len = int(MODEL_SAMPLE_RATE * 0.03)
         speech_chunks: list[np.ndarray] = []
@@ -185,7 +221,6 @@ class SpeakerEngine:
         return len(new_embs), avg_db
 
     def score_audio(self, audio_16k: np.ndarray) -> Optional[float]:
-        """Return speaker match score in [0.0, 1.0] against the enrolled voice profile."""
         if not self.has_profile or self.centroid is None or self.embeddings is None:
             return None
         emb = self.extract_embedding(audio_16k)
