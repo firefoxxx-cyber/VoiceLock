@@ -1,8 +1,9 @@
 """
-VoiceLock - Local AI Speaker Verification Engine
+VoiceLock v1.2 - Local AI Speaker Verification + 48kHz DeepFilterNet Denoiser
 Supports:
   - Plus: WeSpeaker ResNet34 (fast, ~25 MB, ~15 ms)
   - Pro:  WeSpeaker ResNet293 LM (maximum accuracy, ~110 MB)
+  - Noise Isolation: DeepFilterNet (DPDFNet2 48kHz HR ONNX, ~10 MB, ~4 ms/frame)
 """
 from __future__ import annotations
 
@@ -40,7 +41,15 @@ MODEL_TIERS = {
     },
 }
 
-MODEL_FILENAME = MODEL_TIERS["plus"]["filename"]
+DENOISER_INFO = {
+    "label": "DeepFilterNet 48kHz",
+    "filename": "dpdfnet2_48khz_hr.onnx",
+    "size_label": "~10 MB",
+    "url": (
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speech-enhancement-models/dpdfnet2_48khz_hr.onnx"
+    ),
+}
 
 
 def compute_db(audio: np.ndarray) -> float:
@@ -65,18 +74,18 @@ def normalize_rms(audio: np.ndarray, target_rms: float = 0.125, max_gain: float 
     return np.clip(audio * gain, -1.0, 1.0).astype(np.float32)
 
 
-def ensure_model_downloaded(
-    tier: str,
-    model_path: Path,
+def download_file_atomic(
+    url: str,
+    dest_path: Path,
+    min_bytes: int = 1_000_000,
     on_progress: Optional[Callable[[float], None]] = None,
 ) -> Path:
-    """Download the official ONNX model for the selected tier ('plus' or 'pro') if missing."""
-    if model_path.exists() and model_path.stat().st_size > 10_000_000:
-        return model_path
+    """Download a model file atomically if missing."""
+    if dest_path.exists() and dest_path.stat().st_size >= min_bytes:
+        return dest_path
 
-    url = MODEL_TIERS[tier]["url"]
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = model_path.with_suffix(".onnx.part")
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_suffix(".onnx.part")
 
     def _reporthook(block_num: int, block_size: int, total_size: int):
         if on_progress is not None and total_size > 0:
@@ -84,8 +93,62 @@ def ensure_model_downloaded(
             on_progress(frac)
 
     urllib.request.urlretrieve(url, str(tmp_path), reporthook=_reporthook)
-    os.replace(tmp_path, model_path)
-    return model_path
+    os.replace(tmp_path, dest_path)
+    return dest_path
+
+
+def ensure_model_downloaded(
+    tier: str,
+    model_path: Path,
+    on_progress: Optional[Callable[[float], None]] = None,
+) -> Path:
+    return download_file_atomic(MODEL_TIERS[tier]["url"], model_path, min_bytes=10_000_000, on_progress=on_progress)
+
+
+def ensure_denoiser_downloaded(
+    denoiser_path: Path,
+    on_progress: Optional[Callable[[float], None]] = None,
+) -> Path:
+    return download_file_atomic(DENOISER_INFO["url"], denoiser_path, min_bytes=5_000_000, on_progress=on_progress)
+
+
+class StreamingDeepFilterDenoiser:
+    """48 kHz High-Resolution Streaming DeepFilterNet (DPDFNet2) via sherpa-onnx C++ runtime."""
+
+    def __init__(self, model_path: str | Path, num_threads: int = 2):
+        self.model_path = Path(model_path)
+        self.num_threads = num_threads
+        self.denoiser: Optional[sherpa_onnx.OnlineSpeechDenoiser] = None
+        if self.model_path.exists() and self.model_path.stat().st_size >= 5_000_000:
+            self.initialize()
+
+    @property
+    def is_ready(self) -> bool:
+        return self.denoiser is not None
+
+    def initialize(self) -> None:
+        if not self.model_path.exists():
+            raise FileNotFoundError(f"Denoiser model not found: {self.model_path}")
+        dpdf = sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig(model=str(self.model_path))
+        mcfg = sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+            dpdfnet=dpdf,
+            num_threads=self.num_threads,
+            provider="cpu",
+        )
+        ocfg = sherpa_onnx.OnlineSpeechDenoiserConfig(model=mcfg)
+        self.denoiser = sherpa_onnx.OnlineSpeechDenoiser(ocfg)
+
+    def reset(self) -> None:
+        if self.denoiser is not None:
+            self.denoiser.reset()
+
+    def process(self, mono: np.ndarray, sample_rate: int) -> tuple[np.ndarray, int]:
+        """Run streaming DeepFilterNet on mono float32 chunk; returns (clean_samples, out_sample_rate)."""
+        if self.denoiser is None or mono.size == 0:
+            return mono, sample_rate
+        res = self.denoiser.run(np.ascontiguousarray(mono, dtype=np.float32), int(sample_rate))
+        out = np.asarray(res.samples, dtype=np.float32)
+        return out, int(res.sample_rate)
 
 
 class SpeakerEngine:
@@ -103,11 +166,10 @@ class SpeakerEngine:
         self.centroid: Optional[np.ndarray] = None
         self.calibrated_db: Optional[float] = None
 
-        if self.model_path.exists():
+        if self.model_path.exists() and self.model_path.stat().st_size > 10_000_000:
             self.initialize_model()
 
     def switch_tier(self, tier: str, model_path: str | Path, profile_path: str | Path) -> bool:
-        """Switch active model tier ('plus' or 'pro'). Returns True if model is already on disk and loaded."""
         self.tier = tier if tier in MODEL_TIERS else "plus"
         self.model_path = Path(model_path)
         self.profile_path = Path(profile_path)
