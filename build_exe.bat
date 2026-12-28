@@ -8,6 +8,7 @@ echo Building portable VoiceLock.exe...
   --collect-all customtkinter ^
   --collect-all sherpa_onnx ^
   --collect-all sounddevice ^
+  --collect-all pystray ^
   app.py
 echo Done! Output in dist\VoiceLock\
 pause
