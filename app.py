@@ -19,7 +19,7 @@ from audio_processor import (
     list_audio_devices,
     record_calibration_audio,
 )
-from speaker_engine import MODEL_FILENAME, SpeakerEngine, ensure_model_downloaded
+from speaker_engine import MODEL_TIERS, SpeakerEngine, ensure_model_downloaded
 
 
 # =============================================================================
@@ -27,7 +27,7 @@ from speaker_engine import MODEL_FILENAME, SpeakerEngine, ensure_model_downloade
 # =============================================================================
 SUPPORT_URL = "https://paypal.me/voicelock/0.99EUR"
 GITHUB_URL = "https://github.com/firefoxxx-cyber/VoiceLock"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def get_app_dir() -> Path:
@@ -37,23 +37,27 @@ def get_app_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def get_model_path() -> Path:
-    """Locate bundled ONNX model (PyInstaller or local models/ folder)."""
+def get_model_path(tier: str = "plus") -> Path:
+    """Locate ONNX model for the given tier ('plus' = ResNet34, 'pro' = ResNet293)."""
+    filename = MODEL_TIERS[tier]["filename"]
     app_dir = get_app_dir()
-    local = app_dir / "models" / MODEL_FILENAME
+    local = app_dir / "models" / filename
     if local.exists():
         return local
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        bundled = Path(meipass) / "models" / MODEL_FILENAME
+        bundled = Path(meipass) / "models" / filename
         if bundled.exists():
             return bundled
     return local
 
 
+def get_profile_path(tier: str = "plus") -> Path:
+    """Each model tier has its own voice profile so ResNet34 & ResNet293 vectors never mix."""
+    return get_app_dir() / MODEL_TIERS[tier]["profile_name"]
+
+
 APP_DIR = get_app_dir()
-MODEL_PATH = get_model_path()
-PROFILE_PATH = APP_DIR / "voice_profile.npz"
 CONFIG_PATH = APP_DIR / "config.json"
 
 
@@ -105,7 +109,9 @@ TRANSLATIONS = {
         "status_noprofile": "🟠 NO VOICE PROFILE — dB Gate Only (Record Your Voice!)",
         "status_recording": "🔴 RECORDING YOUR VOICE... {rem:.1f} s left ({db:.0f} dB)",
         "status_processing": "⚙️ Computing your AI voiceprint...",
-        "status_downloading": "⬇️ Downloading AI model (~25 MB)... {pct} %",
+        "status_downloading": "⬇️ Downloading {model} ({size})... {pct} %",
+        "lbl_model_tier": "AI Model:",
+        "tier_hint": "Plus (ResNet34) = ultra-fast ~15 ms | Pro (ResNet293) = max accuracy (auto-downloads ~110 MB on first use)",
         "err_title": "Error",
         "err_devices": "Please select a valid microphone and output device.",
         "err_stream": "Could not start audio stream:\n{err}",
@@ -177,7 +183,9 @@ TRANSLATIONS = {
         "status_noprofile": "🟠 BEZ PROFILU — Funguje len dB Gate (nahraj hlas!)",
         "status_recording": "🔴 NAHRÁVAM TVOJ HLAS... zostáva {rem:.1f} s ({db:.0f} dB)",
         "status_processing": "⚙️ Vypočítavam tvoj hlasový odtlačok (AI)...",
-        "status_downloading": "⬇️ Sťahujem AI model (~25 MB)... {pct} %",
+        "status_downloading": "⬇️ Sťahujem {model} ({size})... {pct} %",
+        "lbl_model_tier": "AI Model:",
+        "tier_hint": "Plus (ResNet34) = ultra rýchly ~15 ms | Pro (ResNet293) = max. presnosť (stiahne ~110 MB pri prvom použití)",
         "err_title": "Chyba",
         "err_devices": "Vyber platný mikrofón aj výstupné zariadenie.",
         "err_stream": "Nepodarilo sa spustiť audio stream:\n{err}",
@@ -216,11 +224,19 @@ class VoiceLockApp(ctk.CTk):
         self.lang: str = self.config_data.get("language", "en")
         if self.lang not in TRANSLATIONS:
             self.lang = "en"
+        self.model_tier: str = self.config_data.get("model_tier", "plus")
+        if self.model_tier not in MODEL_TIERS:
+            self.model_tier = "plus"
 
-        self.geometry("800x790")
-        self.minsize(720, 720)
+        self.geometry("820x830")
+        self.minsize(740, 740)
 
-        self.speaker_engine = SpeakerEngine(MODEL_PATH, PROFILE_PATH, num_threads=2)
+        self.speaker_engine = SpeakerEngine(
+            get_model_path(self.model_tier),
+            get_profile_path(self.model_tier),
+            tier=self.model_tier,
+            num_threads=2,
+        )
         self.audio_filter = RealTimeVoiceFilter(self.speaker_engine)
         self.inputs: list[AudioDeviceInfo] = []
         self.outputs: list[AudioDeviceInfo] = []
@@ -264,6 +280,7 @@ class VoiceLockApp(ctk.CTk):
     def _save_config(self) -> None:
         data = {
             "language": self.lang,
+            "model_tier": self.model_tier,
             "input_device_name": self.in_var.get(),
             "output_device_name": self.out_var.get(),
             "db_threshold": round(self.db_slider.get(), 1),
@@ -378,7 +395,7 @@ class VoiceLockApp(ctk.CTk):
 
         # Main Controls Row
         ctrl_row = ctk.CTkFrame(container, fg_color="transparent")
-        ctrl_row.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+        ctrl_row.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         ctrl_row.grid_columnconfigure((0, 1, 2), weight=1)
 
         self.start_btn = ctk.CTkButton(
@@ -403,9 +420,35 @@ class VoiceLockApp(ctk.CTk):
         )
         self.mute_switch.grid(row=0, column=2, padx=(6, 0))
 
+        # AI Model Tier Selector (Plus = ResNet34 | Pro = ResNet293)
+        tier_card = ctk.CTkFrame(container, corner_radius=12)
+        tier_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        tier_card.grid_columnconfigure(1, weight=1)
+
+        self.tier_lbl = ctk.CTkLabel(tier_card, text="", font=ctk.CTkFont(size=13, weight="bold"), anchor="w")
+        self.tier_lbl.grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(10, 4))
+
+        self.tier_switch = ctk.CTkSegmentedButton(
+            tier_card,
+            values=["Plus (ResNet34)", "Pro (ResNet293)"],
+            height=32,
+            command=self._on_tier_change,
+        )
+        self.tier_switch.set(MODEL_TIERS[self.model_tier]["label"])
+        self.tier_switch.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=(10, 4))
+
+        self.tier_hint_lbl = ctk.CTkLabel(
+            tier_card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="#9ca3af",
+            anchor="w",
+        )
+        self.tier_hint_lbl.grid(row=1, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
+
         # Calibration Card
         cal_card = ctk.CTkFrame(container, corner_radius=12)
-        cal_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        cal_card.grid(row=4, column=0, sticky="ew", pady=(0, 12))
         cal_card.grid_columnconfigure(0, weight=1)
 
         self.sec_cal_lbl = ctk.CTkLabel(
@@ -453,7 +496,7 @@ class VoiceLockApp(ctk.CTk):
 
         # Audio Devices Card
         dev_card = ctk.CTkFrame(container, corner_radius=12)
-        dev_card.grid(row=4, column=0, sticky="ew", pady=(0, 12))
+        dev_card.grid(row=5, column=0, sticky="ew", pady=(0, 12))
         dev_card.grid_columnconfigure(1, weight=1)
 
         self.sec_dev_lbl = ctk.CTkLabel(
@@ -500,7 +543,7 @@ class VoiceLockApp(ctk.CTk):
 
         # Fine-Tuning Card
         tune_card = ctk.CTkFrame(container, corner_radius=12)
-        tune_card.grid(row=5, column=0, sticky="ew", pady=(0, 12))
+        tune_card.grid(row=6, column=0, sticky="ew", pady=(0, 12))
         tune_card.grid_columnconfigure(1, weight=1)
 
         self.sec_tune_lbl = ctk.CTkLabel(
@@ -565,6 +608,8 @@ class VoiceLockApp(ctk.CTk):
         self.test_hp_btn.configure(text=self.tr("btn_test_hp"))
         self.dev_hint_lbl.configure(text=self.tr("dev_hint"))
         self.sec_tune_lbl.configure(text=self.tr("sec_tune"))
+        self.tier_lbl.configure(text=self.tr("lbl_model_tier"))
+        self.tier_hint_lbl.configure(text=self.tr("tier_hint"))
         self.db_lbl.configure(text=self.tr("lbl_db"))
         self.match_lbl.configure(text=self.tr("lbl_match"))
         self.hold_lbl.configure(text=self.tr("lbl_hold"))
@@ -617,18 +662,42 @@ class VoiceLockApp(ctk.CTk):
             command=dlg.destroy,
         ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
+    def _on_tier_change(self, label: str) -> None:
+        if self._calibrating or self._downloading_model:
+            self.tier_switch.set(MODEL_TIERS[self.model_tier]["label"])
+            return
+        new_tier = "pro" if "Pro" in label else "plus"
+        if new_tier == self.model_tier:
+            return
+        if self.audio_filter.get_telemetry().running:
+            self._toggle_running()
+
+        self.model_tier = new_tier
+        self._save_config()
+        ready = self.speaker_engine.switch_tier(
+            new_tier,
+            get_model_path(new_tier),
+            get_profile_path(new_tier),
+        )
+        self._update_profile_label()
+        if not ready:
+            self._start_model_download()
+
     def _start_model_download(self) -> None:
         self._downloading_model = True
         self._download_frac = 0.0
         self._download_error = ""
         self._download_done = False
+        tier = self.model_tier
+        target_path = get_model_path(tier)
         self.cal_new_btn.configure(state="disabled")
         self.cal_add_btn.configure(state="disabled")
         self.start_btn.configure(state="disabled")
+        self.tier_switch.configure(state="disabled")
 
         def _dl():
             try:
-                ensure_model_downloaded(MODEL_PATH, on_progress=lambda f: setattr(self, "_download_frac", f))
+                ensure_model_downloaded(tier, target_path, on_progress=lambda f: setattr(self, "_download_frac", f))
                 self.speaker_engine.initialize_model()
             except Exception as exc:
                 self._download_error = str(exc)
@@ -854,9 +923,10 @@ class VoiceLockApp(ctk.CTk):
     def _poll_telemetry(self) -> None:
         if self._downloading_model:
             pct = int(round(self._download_frac * 100))
+            meta = MODEL_TIERS[self.model_tier]
             self.cal_progress.set(self._download_frac)
             self.status_banner.configure(
-                text=self.tr("status_downloading", pct=pct),
+                text=self.tr("status_downloading", model=meta["label"], size=meta["size_label"], pct=pct),
                 fg_color="#1d4ed8",
                 text_color="#ffffff",
             )
@@ -865,6 +935,7 @@ class VoiceLockApp(ctk.CTk):
                 self.cal_new_btn.configure(state="normal")
                 self.cal_add_btn.configure(state="normal")
                 self.start_btn.configure(state="normal")
+                self.tier_switch.configure(state="normal")
                 self.cal_progress.set(0.0)
                 self._update_profile_label()
                 if self._download_error:
