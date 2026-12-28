@@ -32,7 +32,10 @@ Normally, noise cancellation (like Krisp or NVIDIA Broadcast) removes fans and k
 
 ## ✨ What You Get
 
-- **Dual Protection:** Instant **dB Proximity Gate** (blocks quieter distant voices with 0 ms delay) + **WeSpeaker ResNet34 AI** (~15 ms local verification for loud nearby voices).
+- **Two AI Tiers Built-In (Both 100% Free!):**
+  - **Plus (`ResNet34`):** Ultra-fast (~15 ms, ~25 MB, bundled offline) — ideal for any PC or laptop.
+  - **Pro (`ResNet293 LM`):** Maximum speaker accuracy (~110 MB, auto-downloads in 1 click inside the app) — best for separating very similar voices or noisy rooms.
+- **Dual Protection:** Instant **dB Proximity Gate** (blocks quieter distant voices with 0 ms delay) + local ONNX AI voiceprint verification.
 - **Lookahead Buffer & Smooth Fading:** Prevents cutting off your first word while blocking other voices before they go live.
 - **Bilingual UI (`EN` / `SK`):** Switch between English and Slovak anytime in the top bar.
 - **One-Click Headphone Test:** Test how it sounds in your headphones before joining Discord.
