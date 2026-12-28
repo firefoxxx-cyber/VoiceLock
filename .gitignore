@@ -11,7 +11,7 @@ dist/
 *.zip
 
 # Personal user files (NEVER commit your own voiceprint or local config!)
-voice_profile.npz
+voice_profile*.npz
 config.json
 *.log
 
