@@ -28,14 +28,14 @@ Normally, noise cancellation (like Krisp or NVIDIA Broadcast) removes fans and k
 
 ---
 
-## ✨ What's New in v1.3.0
+## ✨ What's New in v1.3.1
 
-- **🎯 Official VoiceLock Crosshair-Mic Icon:** Custom app icon across Windows Explorer, Taskbar, Titlebar, and System Tray.
-- **🔈 Quiet-Speech Hysteresis & Auto-Boost:** `-9 dB` sustain hysteresis + gentle upward boost so speaking softly or whispering mid-sentence never mutes you.
-- **⚡ 1-Click Virtual Cable Auto-Installer:** If VB-Cable isn't installed yet, VoiceLock offers a 1-click installer inside the app that automatically preserves your real headphones & microphone as Windows defaults + hides virtual cable outputs from Mic Input to prevent feedback loops.
-- **🎧 "Hear Yourself (Test)" Echo Guard:** Prominent live banner whenever headphone self-monitoring is active so you never accidentally leave it on and hear yourself twice.
-- **🔒 Single-Instance & Zero-Jitter Audio Pipeline:** Allows max 1 window at a time (re-opening brings existing window from Tray) and uses a blocking zero-jitter DSP queue for rock-solid Discord audio.
-- **🌍 4 Languages Built-In (`EN` | `SK` | `DE` | `PL`)** + **Plus (`ResNet34`) & Pro (`ResNet293`)** free AI models.
+- **⚡ Native 48 kHz Zero-Stutter Discord Pipeline:** Fixed `20 ms` (`960`-sample) framing + `120 ms` adaptive clock-drift compensation between your hardware microphone and `VB-Cable` eliminates resampling artifacts and dropouts in long Discord calls.
+- **🚀 Auto-Start Filter on Windows Boot:** VoiceLock automatically turns the voice filter ON at startup (waiting up to 30 s for audio drivers to initialize at login).
+- **🔄 Sleep / Wake & 3.5 mm Jack Auto-Reconnect Watchdog:** Automatically detects and recovers stalled audio streams within ~2.8 s after PC Sleep or headset jack unplug/replug.
+- **🌿 Silent Eco-Mode (`0%` Idle AI CPU):** Automatically sleeps DeepFilterNet after 1.5 s of dead silence (e.g. hardware headset mic muted while gaming) and wakes in `0 ms` on the very first audible sound.
+- **🎮 Toggleable In-Game Global Hotkeys (Anti-Cheat Safe):** Switch **Bypass** (`Ctrl+Shift+B`) or **Mute** (`Ctrl+Shift+M`) straight from fullscreen games via native Win32 `RegisterHotKey` (with a soft private chime in your headphones and an ON/OFF toggle in Settings).
+- **🎯 Custom Crosshair-Mic Icon, Quiet-Voice Boost, 1-Click VB-Cable Setup & 4 Languages (`EN` | `SK` | `DE` | `PL`).**
 
 ---
 
@@ -52,9 +52,8 @@ Normally, noise cancellation (like Krisp or NVIDIA Broadcast) removes fans and k
 
 ### Step 3: Select It in Discord
 1. Open **Discord → Settings (⚙️) → Voice & Video**.
-2. Set **Input Device** to **`CABLE Output (VB-Audio Virtual Cable)`** *(keep Speaker/Output on your real headphones!)*.
-3. Set **Noise Suppression** to **None** *(DeepFilterNet inside VoiceLock already cleans your audio!)*.
-4. Turn **OFF** *Automatically Adjust Input Sensitivity* and drag the sensitivity bar to the left.
+2. Set **Microphone (Input Device)** to **`VB-Audio Virtual Cable (CABLE Output)`** *(keep Speaker/Output on your real headphones, and set Microphone Volume to **100%**!)*.
+3. Under **Input Profile**, click **`Studio`** *(Pure audio: open mic with no processing — this turns off Discord's Krisp/Voice Isolation in 1 click so it never conflicts with VoiceLock's built-in DeepFilterNet!)*.
 
 ---
 

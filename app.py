@@ -1,27 +1,30 @@
 """
-VoiceLock v1.3.0 - Local AI Voice Filter for Discord & Streaming (EN / SK / DE / PL)
+VoiceLock v1.3.1 - Local AI Voice Filter for Discord & Streaming (EN / SK / DE / PL)
 Features:
-  - Custom VoiceLock Crosshair-Mic App Icon (Window, Taskbar, System Tray, EXE)
-  - Plus (ResNet34) & Pro (ResNet293) Speaker Lock + Quiet-Speech Hysteresis & Auto-Boost
-  - Toggleable 48kHz DeepFilterNet AI Noise & Keyboard Isolation
-  - Live "Hear Yourself" Monitor Toggle with Active Echo Warning Banner
-  - 1-Click VB-Cable Auto-Installer (preserves real Windows default headphones & mic)
-  - Single-Instance Lock + Windows Auto-Start & System Tray Integration
+  - Native 48kHz Zero-Stutter Audio Engine + 120ms Adaptive Clock-Drift Cushion
+  - Auto-Start Voice Filter on Windows Boot + Sleep/Wake & 3.5mm Jack Watchdog
+  - Silent Eco-Mode (0% Neural CPU when hardware mic is muted)
+  - Toggleable Anti-Cheat-Safe In-Game Hotkeys (Ctrl+Shift+B Bypass | Ctrl+Shift+M Mute)
+  - Custom VoiceLock Crosshair-Mic App Icon, 1-Click VB-Cable Auto-Installer & 4 Languages
 """
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as wintypes
 import json
 import queue
 import sys
 import threading
+import time
 import webbrowser
 import winreg
 from pathlib import Path
 from tkinter import messagebox
 
 import customtkinter as ctk
+import numpy as np
 import pystray
+import sounddevice as sd
 from PIL import Image, ImageDraw
 
 from audio_processor import (
@@ -45,8 +48,8 @@ from vbcable_installer import install_vbcable
 
 SUPPORT_URL = "https://paypal.me/voicelock/0.99EUR"
 GITHUB_URL = "https://github.com/firefoxxx-cyber/VoiceLock"
-APP_VERSION = "1.3.0"
-APP_USER_MODEL_ID = "VoiceLock.Desktop.App.1.3"
+APP_VERSION = "1.3.1"
+APP_USER_MODEL_ID = "VoiceLock.Desktop.App.1.3.1"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_NAME = "VoiceLock"
 SINGLE_INSTANCE_MUTEX = "Local\\VoiceLock_SingleInstance_Mutex"
@@ -54,6 +57,72 @@ SHOW_WINDOW_EVENT = "Local\\VoiceLock_ShowWindow_Event"
 _ERROR_ALREADY_EXISTS = 183
 _WAIT_OBJECT_0 = 0
 _EVENT_MODIFY_STATE = 0x0002
+_MOD_CONTROL = 0x0002
+_MOD_SHIFT = 0x0004
+_MOD_NOREPEAT = 0x4000
+_WM_HOTKEY = 0x0312
+_WM_QUIT = 0x0012
+_HK_BYPASS_ID = 1
+_HK_MUTE_ID = 2
+
+
+class GlobalHotkeyManager:
+    """Anti-cheat-safe Win32 RegisterHotKey listener (0% CPU, no low-level keyboard hooks)."""
+
+    def __init__(self, cmd_queue: queue.SimpleQueue[str]):
+        self._queue = cmd_queue
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._tid: int = 0
+        self._ready = threading.Event()
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._stop_locked()
+            if enabled:
+                self._ready.clear()
+                self._thread = threading.Thread(target=self._loop, daemon=True)
+                self._thread.start()
+                self._ready.wait(timeout=1.0)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        if self._tid:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(self._tid, _WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=0.8)
+        self._thread = None
+        self._tid = 0
+
+    def _loop(self) -> None:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._tid = int(kernel32.GetCurrentThreadId())
+        mods = _MOD_CONTROL | _MOD_SHIFT | _MOD_NOREPEAT
+        ok_b = bool(user32.RegisterHotKey(None, _HK_BYPASS_ID, mods, 0x42))  # Ctrl+Shift+B
+        ok_m = bool(user32.RegisterHotKey(None, _HK_MUTE_ID, mods, 0x4D))  # Ctrl+Shift+M
+        self._ready.set()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == _WM_HOTKEY:
+                    hk_id = int(msg.wParam)
+                    if hk_id == _HK_BYPASS_ID:
+                        self._queue.put_nowait("HOTKEY_BYPASS")
+                    elif hk_id == _HK_MUTE_ID:
+                        self._queue.put_nowait("HOTKEY_MUTE")
+        finally:
+            if ok_b:
+                user32.UnregisterHotKey(None, _HK_BYPASS_ID)
+            if ok_m:
+                user32.UnregisterHotKey(None, _HK_MUTE_ID)
 
 
 def set_windows_app_id() -> None:
@@ -194,6 +263,7 @@ class VoiceLockApp(ctk.CTk):
             self.model_tier = "plus"
 
         self.close_to_tray: bool = bool(self.config_data.get("close_to_tray", True))
+        self.hotkeys_enabled: bool = bool(self.config_data.get("hotkeys_enabled", True))
 
         self.geometry("860x900")
         self.minsize(770, 770)
@@ -235,6 +305,8 @@ class VoiceLockApp(ctk.CTk):
         self._tray_cmds: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._tray_icon: pystray.Icon | None = None
         self._tray_last_running_state: bool | None = None
+        self._last_recovery_t: float = 0.0
+        self._hotkeys = GlobalHotkeyManager(self._tray_cmds)
 
         self._build_ui()
         self._populate_devices()
@@ -242,6 +314,7 @@ class VoiceLockApp(ctk.CTk):
         self._apply_language()
         self._update_vbcable_banner()
         self._start_tray_icon()
+        self._hotkeys.set_enabled(self.hotkeys_enabled)
 
         if not self.speaker_engine.is_ready:
             self._start_model_download(need_speaker=True, need_denoiser=False)
@@ -252,7 +325,10 @@ class VoiceLockApp(ctk.CTk):
         self.after(35, self._poll_telemetry)
 
         if start_minimized:
-            self.after(120, self._handle_minimized_startup)
+            self.withdraw()
+            self.after(150, lambda: self._auto_start_on_launch(minimize_to_tray=True, attempt=0))
+        else:
+            self.after(250, lambda: self._auto_start_on_launch(minimize_to_tray=False, attempt=0))
 
     def _apply_window_icon(self) -> None:
         ico = get_asset_path("voicelock.ico")
@@ -282,6 +358,7 @@ class VoiceLockApp(ctk.CTk):
             "denoise_enabled": bool(self.denoise_switch.get()),
             "quiet_boost_enabled": bool(self.quiet_boost_switch.get()),
             "close_to_tray": bool(self.close_tray_switch.get()),
+            "hotkeys_enabled": bool(self.hotkeys_switch.get()),
             "input_device_name": self.in_var.get(),
             "output_device_name": self.out_var.get(),
             "monitor_device_name": self.mon_var.get(),
@@ -692,7 +769,17 @@ class VoiceLockApp(ctk.CTk):
         )
         if self.close_to_tray:
             self.close_tray_switch.select()
-        self.close_tray_switch.grid(row=2, column=0, sticky="w", padx=14, pady=(4, 12))
+        self.close_tray_switch.grid(row=2, column=0, sticky="w", padx=14, pady=4)
+
+        self.hotkeys_switch = ctk.CTkSwitch(
+            sys_card,
+            text="",
+            progress_color="#10b981",
+            command=self._on_hotkeys_change,
+        )
+        if self.hotkeys_enabled:
+            self.hotkeys_switch.select()
+        self.hotkeys_switch.grid(row=3, column=0, sticky="w", padx=14, pady=(4, 12))
 
         self.quit_btn = ctk.CTkButton(
             sys_card,
@@ -703,7 +790,7 @@ class VoiceLockApp(ctk.CTk):
             hover_color="#991b1b",
             command=self.quit_completely,
         )
-        self.quit_btn.grid(row=1, column=1, rowspan=2, sticky="e", padx=14, pady=(4, 12))
+        self.quit_btn.grid(row=1, column=1, rowspan=3, sticky="e", padx=14, pady=(4, 12))
 
     def _add_slider(self, parent, row: int, from_: float, to: float, initial: float, fmt, on_change, bottom_pad: int = 4):
         lbl = ctk.CTkLabel(parent, text="", anchor="w")
@@ -765,6 +852,7 @@ class VoiceLockApp(ctk.CTk):
         self.sec_sys_lbl.configure(text=self.tr("sec_sys"))
         self.autostart_switch.configure(text=self.tr("sw_autostart"))
         self.close_tray_switch.configure(text=self.tr("sw_close_tray"))
+        self.hotkeys_switch.configure(text=self.tr("sw_hotkeys"))
         self.quit_btn.configure(text=self.tr("btn_quit"))
         self._update_profile_label()
 
@@ -852,18 +940,64 @@ class VoiceLockApp(ctk.CTk):
         self.focus_force()
         self.after(60, self._apply_window_icon)
 
-    def _handle_minimized_startup(self) -> None:
-        self.hide_to_tray()
-        if self.speaker_engine.is_ready and self.speaker_engine.has_profile and not self.audio_filter.get_telemetry().running:
-            in_idx, out_idx, mon_idx = self._get_selected_device_indices()
-            if in_idx >= 0 and out_idx >= 0:
-                try:
-                    self.audio_filter.start(in_idx, out_idx, mon_idx)
-                    self.start_btn.configure(text=self.tr("btn_stop"), fg_color="#dc2626", hover_color="#b91c1c")
-                    self.in_menu.configure(state="disabled")
-                    self.out_menu.configure(state="disabled")
-                except Exception:
-                    pass
+    def _auto_start_on_launch(self, minimize_to_tray: bool = False, attempt: int = 0) -> None:
+        """
+        Automatically start the live voice filter on Windows boot (and normal launch when calibrated).
+        Retries up to 15 times (30s) at boot in case Windows Audio / VB-Cable drivers are still warming up.
+        """
+        if minimize_to_tray:
+            self.hide_to_tray()
+
+        if self._calibrating or self._installing_vbcable or self.audio_filter.get_telemetry().running:
+            return
+
+        if not self.speaker_engine.is_ready:
+            if attempt < 15:
+                self.after(2000, lambda: self._auto_start_on_launch(minimize_to_tray=minimize_to_tray, attempt=attempt + 1))
+            return
+
+        if not self.speaker_engine.has_profile:
+            return
+
+        # Re-scan audio endpoints if saved input/output device hasn't finished registering at Windows boot
+        saved_in = self.config_data.get("input_device_name", "")
+        saved_out = self.config_data.get("output_device_name", "")
+        in_names = [d.name for d in self.inputs]
+        out_names = [d.name for d in self.outputs]
+        if (saved_in and saved_in not in in_names) or (saved_out and saved_out not in out_names):
+            try:
+                import sounddevice as sd
+                sd._terminate()
+                sd._initialize()
+            except Exception:
+                pass
+            self._populate_devices()
+            self._apply_saved_config()
+            self._update_vbcable_banner()
+            in_names = [d.name for d in self.inputs]
+            out_names = [d.name for d in self.outputs]
+            if attempt < 10 and ((saved_in and saved_in not in in_names) or (saved_out and saved_out not in out_names)):
+                self.after(2000, lambda: self._auto_start_on_launch(minimize_to_tray=minimize_to_tray, attempt=attempt + 1))
+                return
+
+        in_idx, out_idx, mon_idx = self._get_selected_device_indices()
+        if in_idx < 0 or out_idx < 0:
+            if attempt < 15:
+                self.after(2000, lambda: self._auto_start_on_launch(minimize_to_tray=minimize_to_tray, attempt=attempt + 1))
+            return
+
+        self._on_slider_change(save=False)
+        try:
+            self.audio_filter.set_monitor(False, mon_idx)
+            self.monitor_switch.deselect()
+            self._update_monitor_warning_banner()
+            self.audio_filter.start(in_idx, out_idx, mon_idx)
+            self.start_btn.configure(text=self.tr("btn_stop"), fg_color="#dc2626", hover_color="#b91c1c")
+            self.in_menu.configure(state="disabled")
+            self.out_menu.configure(state="disabled")
+        except Exception:
+            if attempt < 15:
+                self.after(2000, lambda: self._auto_start_on_launch(minimize_to_tray=minimize_to_tray, attempt=attempt + 1))
 
     def _on_autostart_change(self) -> None:
         want = bool(self.autostart_switch.get())
@@ -877,6 +1011,56 @@ class VoiceLockApp(ctk.CTk):
         self.close_to_tray = bool(self.close_tray_switch.get())
         self._save_config()
 
+    def _on_hotkeys_change(self) -> None:
+        self.hotkeys_enabled = bool(self.hotkeys_switch.get())
+        self._hotkeys.set_enabled(self.hotkeys_enabled)
+        self._save_config()
+
+    def _play_headphone_cue(self, rising: bool) -> None:
+        """Play a private, ultra-soft 60 ms confirmation chime in physical headphones ONLY (never Discord cable)."""
+        mon_name = self.mon_var.get()
+        if not mon_name or "cable" in mon_name.lower() or "voicemeeter" in mon_name.lower():
+            return
+        _, _, mon_idx = self._get_selected_device_indices()
+        if mon_idx < 0:
+            return
+
+        def _beep_worker():
+            try:
+                sr = 48000
+                n1 = int(sr * 0.032)
+                f1, f2 = (520.0, 780.0) if rising else (700.0, 440.0)
+                t = np.arange(n1, dtype=np.float32) / sr
+                env = np.sin(np.pi * np.arange(n1, dtype=np.float32) / n1)
+                tone = np.concatenate((0.055 * env * np.sin(2 * np.pi * f1 * t), 0.055 * env * np.sin(2 * np.pi * f2 * t)))
+                stereo = np.column_stack((tone, tone)).astype(np.float32)
+                with sd.OutputStream(device=mon_idx, channels=2, samplerate=sr, dtype="float32") as st:
+                    st.write(stereo)
+            except Exception:
+                pass
+
+        threading.Thread(target=_beep_worker, daemon=True).start()
+
+    def _recover_stalled_stream(self) -> None:
+        """Automatically recover audio pipeline after Windows Sleep/Wake or 3.5 mm jack unplug/replug."""
+        was_mon = bool(self.monitor_switch.get())
+        self.audio_filter.stop()
+        self.start_btn.configure(text=self.tr("btn_start"), fg_color="#16a34a", hover_color="#15803d")
+        self.in_menu.configure(state="normal")
+        self.out_menu.configure(state="normal")
+        self.status_banner.configure(text=self.tr("status_reconnecting"), fg_color="#1e3a8a", text_color="#bfdbfe")
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            pass
+        self._populate_devices()
+        self._apply_saved_config()
+        self._update_vbcable_banner()
+        if was_mon:
+            self.monitor_switch.select()
+        self.after(400, lambda: self._auto_start_on_launch(minimize_to_tray=False, attempt=0))
+
     def _on_window_close_btn(self) -> None:
         if self.close_to_tray and self._tray_icon is not None:
             self._save_config()
@@ -886,6 +1070,7 @@ class VoiceLockApp(ctk.CTk):
 
     def quit_completely(self) -> None:
         self._calib_cancel.set()
+        self._hotkeys.stop()
         self.audio_filter.stop()
         self._save_config()
         if self._tray_icon is not None:
@@ -1313,6 +1498,20 @@ class VoiceLockApp(ctk.CTk):
                 else:
                     self.monitor_switch.select()
                 self._on_monitor_change()
+            elif cmd == "HOTKEY_BYPASS":
+                if self.bypass_switch.get():
+                    self.bypass_switch.deselect()
+                else:
+                    self.bypass_switch.select()
+                self._on_bypass_change()
+                self._play_headphone_cue(rising=bool(self.bypass_switch.get()))
+            elif cmd == "HOTKEY_MUTE":
+                if self.mute_switch.get():
+                    self.mute_switch.deselect()
+                else:
+                    self.mute_switch.select()
+                self._on_mute_change()
+                self._play_headphone_cue(rising=not bool(self.mute_switch.get()))
             elif cmd == "QUIT":
                 self.quit_completely()
                 return
@@ -1377,6 +1576,11 @@ class VoiceLockApp(ctk.CTk):
                 self._finish_calibration(*res)
         else:
             t = self.audio_filter.get_telemetry()
+            if t.running and t.stream_stalled and (time.perf_counter() - self._last_recovery_t) > 3.5:
+                self._last_recovery_t = time.perf_counter()
+                self._recover_stalled_stream()
+                self.after(35, self._poll_telemetry)
+                return
 
             if self._tray_icon is not None and t.running != self._tray_last_running_state:
                 self._tray_last_running_state = t.running
@@ -1398,7 +1602,7 @@ class VoiceLockApp(ctk.CTk):
             )
 
             if t.running:
-                dn_txt = self.tr("on") if t.denoise_active else self.tr("off")
+                dn_txt = f"{self.tr('on')} (Eco)" if (t.denoise_active and t.eco_sleep) else (self.tr("on") if t.denoise_active else self.tr("off"))
                 self.latency_label.configure(
                     text=self.tr("latency_live", ms=t.inference_ms, buf=int(self.audio_filter.lookahead_ms), dn=dn_txt)
                 )
